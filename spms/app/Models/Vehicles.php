@@ -2,10 +2,10 @@
 
 namespace App\Models;
 
+use App\Support\PrivatePhoto;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Support\Facades\Storage;
 use App\Models\Drivers;
 
 class Vehicles extends Model
@@ -21,7 +21,10 @@ class Vehicles extends Model
         'model',
         'color',
         'company',
+        'is_company_vehicle',
     ];
+
+    protected $casts = ['is_company_vehicle' => 'boolean'];
 
     protected $appends = ['image_url'];
     protected $hidden = ['image'];
@@ -36,14 +39,8 @@ class Vehicles extends Model
         return $this->hasMany(Visit::class, 'vehicle_id');
     }
 
-    // Accessor for image URL (S3)
-    public function getImageUrlAttribute()
+    public function getImageUrlAttribute(): ?string
     {
-        if (!$this->image) {
-            return null; // or return default avatar
-        }
-
-        // Generate proper S3 URL
-        return Storage::disk('s3')->url($this->image);
+        return PrivatePhoto::url($this->image);
     }
 }

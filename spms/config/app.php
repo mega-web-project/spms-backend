@@ -54,6 +54,21 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
+    // Address of the web app, used in password reset links and inspection QR codes
+    'frontend_url' => env('FRONTEND_URL'),
+
+    // Email of the first administrator, created by AdminSeeder
+    'admin_email' => env('ADMIN_EMAIL', 'admin@example.com'),
+
+    // Time zone for times written in emails, such as Africa/Accra. Everything is stored in UTC.
+    'display_timezone' => env('APP_DISPLAY_TIMEZONE', 'UTC'),
+
+    // Hours on site before a visit raises an overstay alert
+    'overstay_hours' => (int) env('ALERT_OVERSTAY_HOURS', 4),
+
+    // Minutes after the planned return before a company vehicle raises a late return alert
+    'late_return_minutes' => (int) env('ALERT_LATE_RETURN_MINUTES', 30),
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone

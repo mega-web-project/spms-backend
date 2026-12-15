@@ -6,6 +6,7 @@ use App\Models\Visitors;
 use App\Models\Visit;
 use App\Models\Vehicle;
 use App\Http\Controllers\Controller;
+use App\Support\PrivatePhoto;
 use Illuminate\Http\Request;
 
 class VisitorController extends Controller
@@ -30,15 +31,8 @@ class VisitorController extends Controller
         'image'         => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
     ]);
 
-    // Handle S3 Upload
     if ($request->hasFile('image')) {
-
-        $filePath = $request->file('image')->store('visitors-images', 's3');
-
-        Storage::disk('s3')->setVisibility($filePath, 'public');
-
-        // Save path into validated array
-        $validated['image'] = $filePath;
+        $validated['image'] = PrivatePhoto::store($request->file('image'), 'visitors-images');
     }
 
     // Create Visitor

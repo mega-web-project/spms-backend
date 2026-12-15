@@ -7,7 +7,8 @@ use Illuminate\Http\Request;
 use App\Events\RequestCreated;
 use App\Models\Vehicles;
 use App\Models\Drivers;
-use Illuminate\Support\Facades\Storage;
+use App\Support\PrivatePhoto;
+use Illuminate\Validation\Rule;
 
 class VehiclesController extends Controller
 {
@@ -27,27 +28,32 @@ public function store(Request $request)
     $validatedData = $request->validate([
         'driver_id'     => 'nullable|integer|exists:drivers,id',
         'image'         => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-        'plate_number'  => 'required|string|unique:vehicles,plate_number',
+        'plate_number'  => ['required', 'string', Rule::unique('vehicles', 'plate_number')->withoutTrashed()],
         'vehicle_type'  => 'required|string',
         'make'          => 'required|string',
         'model'         => 'required|string',
         'color'         => 'required|string',
-        'company'       => 'nullable|string',
+        'company'       => 'required|string', // the table requires it
+        'is_company_vehicle' => 'sometimes|boolean',
     ]);
 
-       // Handle S3 Upload
-    if ($request->hasFile('image')) {
-
-        // Store file in S3 and get path
-        $filePath = $request->file('image')->store('vehicles-images', 's3');
-
-        // Make file publicly accessible (if needed)
-        Storage::disk('s3')->setVisibility($filePath, 'public');
-
-        // Save ONLY path
-        $validatedData['image'] = $filePath;
+    // Only logistics and admins choose which vehicles are the company's
+    if (! $request->user()->canManageFleet()) {
+        unset($validatedData['is_company_vehicle']);
     }
-    $vehicle = Vehicles::create($validatedData);
+
+    if ($request->hasFile('image')) {
+        $validatedData['image'] = PrivatePhoto::store($request->file('image'), 'vehicles-images');
+    }
+
+    $vehicle = Vehicles::onlyTrashed()->where('plate_number', $validatedData['plate_number'])->first();
+
+    if ($vehicle) {
+        // Registered before and then deleted: bring the record and its history back
+        $vehicle->fill($validatedData)->restore();
+    } else {
+        $vehicle = Vehicles::create($validatedData);
+    }
 
     return response()->json($vehicle, 201);
 }
@@ -67,36 +73,32 @@ public function update(Request $request, $id)
 
     $validatedData = $request->validate([
         'driver_id'    => 'nullable|integer|exists:drivers,id',
-        'image'        => 'somtimes|image|mimes:jpg,jpeg,png,webp|max:2048',
+        'image'        => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
         'plate_number' => 'sometimes|required|string|unique:vehicles,plate_number,' . $id,
         'vehicle_type' => 'sometimes|required|string',
         'make'         => 'sometimes|required|string',
         'model'        => 'sometimes|required|string',
         'color'        => 'sometimes|required|string',
         'company'      => 'nullable|string',
+        'is_company_vehicle' => 'sometimes|boolean',
     ]);
 
+    if (! $request->user()->canManageFleet()) {
+        unset($validatedData['is_company_vehicle']);
+    }
+
     if ($request->hasFile('image')) {
+        $oldImage = $vehicle->image;
+        $validatedData['image'] = PrivatePhoto::store($request->file('image'), 'vehicle-images') ?? $oldImage;
 
-        if ($vehicle->image && Storage::disk('s3')->exists($vehicle->image)) {
-            Storage::disk('s3')->delete($vehicle->image);
+        if ($validatedData['image'] !== $oldImage) {
+            PrivatePhoto::delete($oldImage);
         }
-
-        $filePath = $request->file('image')->store('vehicle-images', 's3');
-
-        Storage::disk('s3')->setVisibility($filePath, 'public');
-
-        $validatedData['image'] = $filePath;
     }
 
     $vehicle->update($validatedData);
 
-    $vehicle = $vehicle->fresh();
-    $vehicle->image_url = $vehicle->image
-        ? Storage::disk('s3')->url($vehicle->image)
-        : null;
-
-    return response()->json($vehicle, 200);
+    return response()->json($vehicle->fresh(), 200);
 }
 
 

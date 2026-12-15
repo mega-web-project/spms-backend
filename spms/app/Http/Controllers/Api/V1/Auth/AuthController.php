@@ -5,11 +5,14 @@ namespace App\Http\Controllers\Api\V1\Auth;
 use App\Http\Controllers\Controller;
 use App\Mail\ResetLinkMail;
 use App\Models\User;
+use App\Support\CredentialCheck;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Validation\Rule;
+use function Illuminate\Support\defer;
 use App\Events\RequestCreated;
 
 class AuthController extends Controller
@@ -21,9 +24,9 @@ class AuthController extends Controller
         $validatedData = $request->validate([
             'full_name' => 'required|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',
-            'role' => 'required|string|in:admin,security,safety_officer',
+            'role' => ['required', 'string', Rule::in(User::ROLES)],
             'password' => 'required|string|min:8',
-            'status' => 'nullable|string',
+            'status' => ['nullable', 'string', Rule::in(User::STATUSES)],
         ]);
 
         // Create the user
@@ -36,13 +39,9 @@ class AuthController extends Controller
             'created_by' => auth()->id(),
         ]);
 
-        $authToken = $user->createToken('auth_token')->plainTextToken;
-
-        // Return the user and token
+        // No token here: the new user gets their own by logging in.
         return response()->json([
             'user' => $user,
-            'token' => $authToken,
-
         ], 201);
     }
 
@@ -54,11 +53,18 @@ class AuthController extends Controller
             'password' => 'required|string',
         ]);
 
-        if (! Auth::attempt($credentials)) {
-            return response()->json(['message' => 'Invalid credentials'], 401);
+        $user = CredentialCheck::user($credentials['email'], $credentials['password'], $request->ip());
+
+        if (! $user) {
+            return response()->json(['message' => 'Invalid email or password'], 401);
         }
 
-        $user = Auth::user();
+        if (! $user->isActive()) {
+            return response()->json([
+                'message' => 'This account has been deactivated. Please contact an administrator.',
+            ], 403);
+        }
+
         $token = $user->createToken('auth_token')->plainTextToken;
 
         return response()->json([
@@ -88,53 +94,57 @@ class AuthController extends Controller
 
     public function forgotPassword(Request $request)
     {
-        $request->validate([
+        $validated = $request->validate([
             'email' => 'required|string|email',
         ]);
 
-        $user = User::where('email', $request->email)->first();
+        $frontendUrl = rtrim((string) config('app.frontend_url'), '/');
 
-        if (! $user) {
-            return response()->json([
-                'message' => 'User not found',
-            ], 404);
+        if ($frontendUrl === '') {
+            Log::error('Password reset is not available: FRONTEND_URL is not set.');
+
+            return response()->json(['message' => 'Password reset is not set up on this server.'], 503);
         }
 
-        // Generate reset token
-        $token = Password::createToken($user);
+        // Done after the response, so neither the answer nor how long it takes
+        // shows whether the email belongs to an account.
+        defer(fn () => Password::sendResetLink(
+            ['email' => $validated['email'], 'status' => 'active'],
+            function (User $user, string $token) use ($frontendUrl) {
+                $query = http_build_query(['token' => $token, 'email' => $user->email]);
 
-        $resetUrl = config('app.frontend_url')
-            ."/reset-password?token={$token}&email={$user->email}";
-
-        // Send reset email
-        Mail::to($user->email)->send(
-            new ResetLinkMail($user->full_name, $resetUrl)
-        );
+                Mail::to($user->email)->send(
+                    new ResetLinkMail($user->full_name, "{$frontendUrl}/reset-password?{$query}")
+                );
+            }
+        ));
 
         return response()->json([
-            'message' => 'Password reset link sent to your email',
+            'message' => 'If that email belongs to an active account, a reset link is on its way.',
         ]);
     }
 
     public function resetPassword(Request $request)
     {
-        $request->validate([
+        $validated = $request->validate([
             'email' => 'required|string|email',
             'token' => 'required|string',
             'password' => 'required|string|min:8|confirmed',
         ]);
 
         $status = Password::reset(
-            $request->only('email', 'password', 'password_confirmation', 'token'),
-            function ($user, $password) {
-                $user->password = Hash::make($password);
-                $user->save();
+            $validated + ['status' => 'active'],
+            function (User $user, string $password) {
+                $user->update(['password' => Hash::make($password)]);
+
+                // Whoever was signed in with the old password has to sign in again
+                $user->tokens()->delete();
             }
         );
 
         if ($status !== Password::PASSWORD_RESET) {
             return response()->json([
-                'message' => 'Invalid or expired reset token',
+                'message' => 'This reset link is invalid or has expired. Please request a new one.',
             ], 400);
         }
 
@@ -146,21 +156,23 @@ class AuthController extends Controller
 
     public function changePassword(Request $request)
     {
-        $request->validate([
+        $validated = $request->validate([
             'current_password' => 'required|string',
-            'new_password' => 'required|string|min:8|confirmed',
+            'new_password' => 'required|string|min:8|confirmed|different:current_password',
         ]);
 
         $user = $request->user();
 
-        if (! Hash::check($request->current_password, $user->password)) {
+        if (! Hash::check($validated['current_password'], $user->password)) {
             return response()->json([
                 'message' => 'Current password is incorrect',
             ], 400);
         }
 
-        $user->password = Hash::make($request->new_password);
-        $user->save();
+        $user->update(['password' => Hash::make($validated['new_password'])]);
+
+        // Sign out everywhere else
+        $user->tokens()->whereKeyNot($user->currentAccessToken()->getKey())->delete();
 
         return response()->json([
             'message' => 'Password changed successfully',
@@ -189,9 +201,16 @@ public function update(Request $request, $id)
         'full_name' => 'required|string|max:255',
         'email' => 'required|email|unique:users,email,' . $user->id,
         'password' => 'sometimes|string|min:8',
-         'role'=>'sometimes:string',
-        'status' => 'sometimes|string',
+        'role' => ['sometimes', 'string', Rule::in(User::ROLES)],
+        'status' => ['sometimes', 'string', Rule::in(User::STATUSES)],
     ]);
+
+    $staysActiveAdmin = ($validated['role'] ?? $user->role) === 'admin'
+        && ($validated['status'] ?? $user->status) === 'active';
+
+    if (! $staysActiveAdmin && $this->isLastActiveAdmin($user)) {
+        return $this->lastAdminResponse();
+    }
 
     // Hash password if provided
     if (!empty($validated['password'])) {
@@ -202,6 +221,10 @@ public function update(Request $request, $id)
 
     // Update user
     $user->update($validated);
+
+    if (! $user->isActive()) {
+        $user->tokens()->delete();
+    }
 
     // 🔥 Broadcasting is NOT optional
     broadcast(new RequestCreated($user))->toOthers();
@@ -219,8 +242,35 @@ public function update(Request $request, $id)
         if(!$user){
             return response()->json(['message' => 'User not found'], 404);
         }
-        $user->status = $user->status === 'active' ? 'inactive' : 'active';
+
+        if ($this->isLastActiveAdmin($user)) {
+            return $this->lastAdminResponse();
+        }
+
+        $user->status = $user->isActive() ? 'inactive' : 'active';
         $user->save();
+
+        if (! $user->isActive()) {
+            $user->tokens()->delete();
+        }
+
         return response()->json(['message' => 'User status updated successfully']);
+    }
+
+    private function isLastActiveAdmin(User $user): bool
+    {
+        return $user->role === 'admin'
+            && $user->isActive()
+            && ! User::where('role', 'admin')
+                ->where('status', 'active')
+                ->whereKeyNot($user->getKey())
+                ->exists();
+    }
+
+    private function lastAdminResponse()
+    {
+        return response()->json([
+            'message' => 'This is the last active administrator, so it must stay an active administrator.',
+        ], 422);
     }
 }

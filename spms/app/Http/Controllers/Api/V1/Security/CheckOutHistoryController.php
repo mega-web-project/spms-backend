@@ -18,7 +18,8 @@ class CheckOutHistoryController extends Controller
         // VEHICLE VISITS
         $vehicleVisits = Visit::where('visit_type', 'vehicles')
             ->whereNotNull('checked_out_at')
-            ->with(['vehicle', 'driver', 'checkedInBy', 'checkedOutBy'])
+            ->with(['vehicle', 'driver', 'checkedInBy', 'checkedOutBy', 'discrepancyApprovedBy'])
+            ->withCount('goods_items')
             ->get()
             ->map(function ($visit) {
                 $duration = null;
@@ -35,6 +36,8 @@ class CheckOutHistoryController extends Controller
                     'visit_type' => 'vehicles',
                     'name' => $visit->driver?->full_name,
                     'plate_number' => $visit->vehicle?->plate_number,
+                    'goods_count' => $visit->goods_items_count,
+                    'notes' => $visit->notes,
                     'company' => $visit->vehicle?->company,
                     'purpose' => $visit->purpose,
                     'checked_in' => $visit->checked_in_at,
@@ -44,6 +47,10 @@ class CheckOutHistoryController extends Controller
                     'duration' => $duration,
                     'status' => $visit->status,
                     'has_discrepancies' => $visit->has_discrepancies,
+                    'discrepancy_approved_by_name' => $visit->discrepancyApprovedBy?->full_name,
+                    'brought_with_waybill' => $visit->brought_with_waybill,
+                    'leaving_with_waybill' => $visit->leaving_with_waybill,
+                    'waybill_details' => $visit->waybill_details,
                     'id'=>$visit->id
                 ];
             });
@@ -67,6 +74,9 @@ class CheckOutHistoryController extends Controller
                 return [
                     'visit_type' => 'visitors',
                     'name' => $visit->visitor?->full_name,
+                    'person_to_visit' => $visit->person_to_visit,
+                    'department' => $visit->department,
+                    'notes' => $visit->notes,
                     'company' => $visit->visitor?->company,
                     'purpose' => $visit->purpose,
                     'checked_in' => $visit->checked_in_at,

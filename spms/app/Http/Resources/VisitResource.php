@@ -72,6 +72,23 @@ class VisitResource extends JsonResource
             $this->notes
         ),
 
+        'brought_with_waybill' => $this->when(
+            $this->visit_type === 'vehicles',
+            $this->brought_with_waybill
+        ),
+        'leaving_with_waybill' => $this->when(
+            $this->visit_type === 'vehicles',
+            $this->leaving_with_waybill
+        ),
+        'waybill_details' => $this->when(
+            $this->visit_type === 'vehicles',
+            $this->waybill_details
+        ),
+        'discrepancy_approved_by' => $this->when(
+            $this->visit_type === 'vehicles',
+            $this->discrepancy_approved_by
+        ),
+
             'driver_id' => $this->when(
             $this->visit_type === 'vehicles',
             $this->driver_id

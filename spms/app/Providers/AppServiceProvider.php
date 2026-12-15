@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -19,6 +22,13 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        // The form is open to anyone, and each request emails logistics. A whole office can
+        // share one address, so this only stops floods.
+        $refuse = fn () => response()->json(['message' => 'Too many requests were sent from here. Please try again later, or call logistics.'], 429);
+
+        RateLimiter::for('vehicle-requests', fn (Request $request) => [
+            Limit::perMinute(10)->by('minute:'.$request->ip())->response($refuse),
+            Limit::perDay(200)->by('day:'.$request->ip())->response($refuse),
+        ]);
     }
 }

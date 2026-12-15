@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use App\Models\VehicleMovement;
 use App\Models\Visit;
 use App\Models\Alert;
 use Carbon\Carbon;
@@ -17,20 +18,21 @@ class ScanOverstayAlerts extends Command
     /**
      * The console command description.
      */
-    protected $description = 'Scan checked-in visits and create overstay alerts.';
+    protected $description = 'Create alerts for visits that overstay and company vehicles that are late back.';
 
     /**
      * Execute the console command.
      */
     public function handle(): int
     {
-        $hours = (int) env('ALERT_OVERSTAY_HOURS', 4);
-        $threshold = Carbon::now()->subHours($hours);
+        $threshold = Carbon::now()->subHours(config('app.overstay_hours'));
 
         $visits = Visit::with('vehicle')
             ->where('status', 'checked_in')
             ->whereNull('checked_out_at')
             ->where('checked_in_at', '<=', $threshold)
+            // Company vehicles belong on site
+            ->whereDoesntHave('vehicle', fn ($vehicle) => $vehicle->where('is_company_vehicle', true))
             ->get();
 
         $created = 0;
@@ -49,6 +51,26 @@ class ScanOverstayAlerts extends Command
                 'message' => $message,
                 'entity_type' => $entityType,
                 'entity_id' => $entityId,
+                'resolved' => false,
+            ]);
+
+            if ($alert->wasRecentlyCreated) {
+                $created++;
+            }
+        }
+
+        $lateTrips = VehicleMovement::out()
+            ->with('vehicle')
+            ->where('planned_return_at', '<=', now()->subMinutes(config('app.late_return_minutes')))
+            ->get();
+
+        foreach ($lateTrips as $trip) {
+            $alert = Alert::createIfNotExists([
+                'type' => 'late_return',
+                'severity' => 'high',
+                'message' => "Company vehicle {$trip->vehicle?->plate_number} is late back from {$trip->destination} ({$trip->chit_number})",
+                'entity_type' => 'vehicle',
+                'entity_id' => $trip->vehicle_id,
                 'resolved' => false,
             ]);
 

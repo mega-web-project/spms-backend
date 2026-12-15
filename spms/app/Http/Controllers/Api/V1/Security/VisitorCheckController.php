@@ -5,10 +5,10 @@ namespace App\Http\Controllers\Api\V1\Security;
 use App\Http\Controllers\Controller;
 use App\Models\Visitors;
 use App\Models\Visit;
+use App\Support\PrivatePhoto;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 use App\Events\RequestCreated;
 use App\Http\Resources\VisitResource;
 
@@ -51,13 +51,7 @@ public function checkIn(Request $request)
         $imagePath = null;
 
         if ($request->hasFile('image')) {
-
-            $imagePath = $request->file('image')->store(
-                'visitors',
-                's3'
-            );
-
-            Storage::disk('s3')->setVisibility($imagePath, 'public');
+            $imagePath = PrivatePhoto::store($request->file('image'), 'visitors');
         }
 
         // =========================
@@ -66,7 +60,7 @@ public function checkIn(Request $request)
         if (!empty($request->visitor_id)) {
             $visitor = Visitors::findOrFail($request->visitor_id);
         } else {
-            $visitor = Visitors::where('ID_number', $request->ID_number)->first();
+            $visitor = $this->findReturningVisitor($request);
 
             if (!$visitor) {
                 $visitor = Visitors::create([
@@ -88,6 +82,8 @@ public function checkIn(Request $request)
             ->first();
 
         if ($existingVisit) {
+            DB::rollBack();
+
             return response()->json([
                 'message' => 'Visitor is already checked in.'
             ], 400);
@@ -160,9 +156,9 @@ public function checkIn(Request $request)
     // Visitor check-out
     public function checkOut(Request $request, $visitId)
     {
-        // $validated = $request->validate([
-        //     'visit_id' => 'required|exists:visits,id',
-        // ]);
+        $validated = $request->validate([
+            'notes' => 'nullable|string',
+        ]);
 
         $checkerId = auth('sanctum')->id() ?? auth()->id() ?? $request->user()?->id;
         if (!$checkerId) {
@@ -175,6 +171,13 @@ public function checkIn(Request $request)
 
         $visit = Visit::findOrFail($visitId);
 
+        // Vehicles have their own check-out, which records the goods checks
+        if ($visit->visit_type === 'vehicles') {
+            return response()->json([
+                'message' => 'This is a vehicle visit. Use vehicle check-out.',
+            ], 422);
+        }
+
         if ($visit->checked_out_at) {
             return response()->json([
                 'message' => 'Visitor already checked out',
@@ -185,6 +188,7 @@ public function checkIn(Request $request)
             'checked_out_at' => now(),
             'checked_out_by' => $checkerId,
             'status' => 'checked_out',
+            'notes' => $validated['notes'] ?? null,
         ]);
 
         $visit->load('visitor', 'checkedInBy', 'checkedOutBy');
@@ -192,11 +196,29 @@ public function checkIn(Request $request)
 
         return response()->json([
             'message' => 'Visitor checked out successfully',
-            'visit' => array_merge((new VisitResource($visit))->toArray($request), [
+            'visit' => array_merge((new VisitResource($visit))->resolve($request), [
                 'checked_in_by_name' => $visit->checkedInBy?->full_name,
                 'checked_out_by_name' => $visit->checkedOutBy?->full_name,
             ]),
         ]);
+    }
+
+    /**
+     * Find an earlier record for the same person, or null to create a new one.
+     *
+     * With an ID number, only that ID counts. Without one, both name and phone must
+     * match, so people without an ID are never mixed up with each other.
+     */
+    private function findReturningVisitor(Request $request): ?Visitors
+    {
+        if ($request->filled('ID_number')) {
+            return Visitors::where('ID_number', $request->ID_number)->first();
+        }
+
+        return Visitors::where('phone_number', $request->phone_number)
+            ->whereRaw('LOWER(full_name) = ?', [mb_strtolower($request->full_name)])
+            ->latest('id')
+            ->first();
     }
 
     //get checked in visitors

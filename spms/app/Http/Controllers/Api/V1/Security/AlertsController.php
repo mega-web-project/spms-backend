@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\AlertResource;
 use App\Models\Alert;
 use App\Models\Inspection;
+use App\Models\VehicleMovement;
 use App\Models\Visit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -100,11 +101,13 @@ class AlertsController extends Controller
         $visitLogs = $this->buildVisitLogs($validated);
         $inspectionLogs = $this->buildInspectionLogs($validated);
         $alertLogs = $this->buildAlertLogs($validated);
+        $movementLogs = $this->buildMovementLogs($validated);
 
         $records = collect()
             ->merge($visitLogs)
             ->merge($inspectionLogs)
             ->merge($alertLogs)
+            ->merge($movementLogs)
             ->sortByDesc('created_at')
             ->take($limit)
             ->values();
@@ -200,6 +203,31 @@ class AlertsController extends Controller
                 'created_at' => $inspection->inspected_at ?? $inspection->created_at,
             ];
         });
+    }
+
+    private function buildMovementLogs(array $validated): Collection
+    {
+        $inPeriod = fn (string $column) => VehicleMovement::with(['vehicle', 'departureVerifier', 'returnVerifier'])
+            ->whereNotNull($column)
+            ->when($validated['from'] ?? null, fn ($query, $from) => $query->whereDate($column, '>=', $from))
+            ->when($validated['to'] ?? null, fn ($query, $to) => $query->whereDate($column, '<=', $to))
+            ->get();
+
+        $row = fn (VehicleMovement $trip, string $action, string $verb, $user, $time) => [
+            'id' => "movement-{$action}-{$trip->id}",
+            'user_name' => $user?->full_name ?? 'Unknown User',
+            'action' => $action,
+            'module' => 'movement',
+            'description' => "{$verb} company vehicle {$trip->vehicle?->plate_number} ({$trip->chit_number})",
+            'ip_address' => null,
+            'created_at' => $time,
+        ];
+
+        return $inPeriod('departed_at')
+            ->map(fn ($trip) => $row($trip, 'movement_out', 'Logged out', $trip->departureVerifier, $trip->departed_at))
+            ->toBase()
+            ->merge($inPeriod('returned_at')
+                ->map(fn ($trip) => $row($trip, 'movement_return', 'Logged return of', $trip->returnVerifier, $trip->returned_at)));
     }
 
     private function buildAlertLogs(array $validated): Collection

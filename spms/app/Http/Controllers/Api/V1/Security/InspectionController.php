@@ -5,9 +5,9 @@ namespace App\Http\Controllers\Api\V1\Security;
 use App\Http\Controllers\Controller;
 use App\Models\Inspection;
 use App\Models\InspectionLocation;
+use App\Support\PrivatePhoto;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Storage;
 
 class InspectionController extends Controller
 {
@@ -179,8 +179,7 @@ class InspectionController extends Controller
 
         $imagePath = null;
         if ($request->hasFile('image')) {
-            $imagePath = $request->file('image')->store('inspection-images', 's3');
-            Storage::disk('s3')->setVisibility($imagePath, 'public');
+            $imagePath = PrivatePhoto::store($request->file('image'), 'inspection-images');
         }
 
         $inspection = Inspection::create([

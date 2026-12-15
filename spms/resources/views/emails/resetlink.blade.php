@@ -12,7 +12,7 @@
     </p>
 
     <p>
-        Please click the button below to set your password and activate your account:
+        Please click the button below to choose a new password. The link works for {{ config('auth.passwords.users.expire') }} minutes:
     </p>
 
     <p>
@@ -25,7 +25,7 @@
     </p>
 
     <p>
-        If you did not expect this email, please ignore it.
+        If you did not expect this email, please ignore it. Your password stays the same.
     </p>
 
     <p>Regards,<br>SPMS Team</p>

@@ -8,10 +8,11 @@ use App\Http\Resources\VisitResource;
 use App\Models\Alert;
 use App\Models\GoodsItem;
 use App\Models\Visit;
+use App\Support\GoodsLines;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 
 class WaybillController extends Controller
 {
@@ -43,60 +44,27 @@ class WaybillController extends Controller
         $validated = $request->validate([
             'visit_id' => 'required|exists:visits,id',
 
-            // old payload
-            'items' => 'nullable|array|min:1',
-            'items.*.description' => 'nullable|string',
-            'items.*.quantity' => 'nullable|integer|min:1',
-            'items.*.unit' => 'nullable|string|max:50',
-            'items.*.reference_doc' => 'nullable|string|max:255',
-            'items.*.company' => 'nullable|string|max:255',
-
-            // new frontend payload
-            'waybill_entries' => 'nullable|array|min:1',
-            'waybill_entries.*.way_bill_number' => 'nullable|string|max:100',
-            'waybill_entries.*.item' => 'nullable|string|max:255',
-            'waybill_entries.*.description' => 'nullable|string',
-            'waybill_entries.*.quantity' => 'nullable|numeric|min:1',
-            'waybill_entries.*.units' => 'nullable|string|max:50',
-            'waybill_entries.*.company' => 'nullable|string|max:255',
-            'waybill_entries.*.remarks' => 'nullable|string',
-            'waybill_entries.*.from' => 'nullable|string|max:255',
-            'waybill_entries.*.destination' => 'nullable|string|max:255',
-            'waybill_entries.*.departure_date' => 'nullable|date',
-            'waybill_entries.*.arrival_date' => 'nullable|date',
-            'waybill_entries.*.waybill_flow' => 'nullable|in:in,out',
-
             // visit-level flags
             'brought_with_waybill' => 'nullable|boolean',
             'leaving_with_waybill' => 'nullable|boolean',
-        ]);
+        ] + GoodsLines::rules(), GoodsLines::messages());
 
         $visit = Visit::findOrFail($validated['visit_id']);
 
-        $incomingItems = collect($validated['items'] ?? []);
-        $waybillEntries = collect($validated['waybill_entries'] ?? []);
+        if ($locked = $this->completedVisitResponse($request, $visit)) {
+            return $locked;
+        }
 
-        if ($incomingItems->isEmpty() && $waybillEntries->isEmpty()) {
+        $rows = GoodsLines::rows($validated);
+
+        if (! $rows) {
             return response()->json([
                 'message' => 'At least one item is required (items or waybill_entries).',
             ], 422);
         }
 
-        DB::transaction(function () use ($visit, $incomingItems, $waybillEntries, $validated) {
-            foreach ($incomingItems as $item) {
-                $payload = $this->mapGoodsPayload($item);
-                if ($payload !== null) {
-                    $visit->goods_items()->create($payload);
-                }
-            }
-
-            foreach ($waybillEntries as $entry) {
-                $payload = $this->mapGoodsPayload($entry, true);
-                Log::info('WAYBILL ENTRY', ['entry' => $entry, 'mapped' => $payload]);
-                if ($payload !== null) {
-                    $visit->goods_items()->create($payload);
-                }
-            }
+        DB::transaction(function () use ($visit, $rows, $validated) {
+            $visit->goods_items()->createMany($rows);
 
             $visitUpdates = [];
             if (Arr::exists($validated, 'brought_with_waybill')) {
@@ -132,14 +100,16 @@ class WaybillController extends Controller
         $validated = $request->validate([
             'id' => 'required|exists:visits,id',
             'goods_verified' => 'required|boolean',
-            'weight_checked' => 'required|boolean',
-            'photo_documented' => 'required|boolean',
+            // Optional: only send these when the check was really done
+            'weight_checked' => 'sometimes|boolean',
+            'photo_documented' => 'sometimes|boolean',
             'notes' => 'nullable|string',
 
             'brought_with_waybill' => 'nullable|boolean',
             'leaving_with_waybill' => 'nullable|boolean',
 
             'waybill_details' => 'nullable|array',
+            'waybill_details.company' => 'nullable|string|max:255',
             'waybill_details.way_bill_number' => 'nullable|string|max:100',
             'waybill_details.item' => 'nullable|string|max:255',
             'waybill_details.description' => 'nullable|string',
@@ -158,6 +128,11 @@ class WaybillController extends Controller
         ]);
 
         $visit = Visit::findOrFail($validated['id']);
+
+        if ($locked = $this->completedVisitResponse($request, $visit)) {
+            return $locked;
+        }
+
         $items = collect($validated['items'] ?? []);
 
         if ($items->isNotEmpty()) {
@@ -169,6 +144,19 @@ class WaybillController extends Controller
                     'message' => 'One or more items do not belong to this visit.',
                 ], 422);
             }
+        }
+
+        // Otherwise a guard could clear a discrepancy here and skip approval at check-out
+        $clearedIds = $items->reject(fn ($item) => (bool) $item['has_discrepancy'])->pluck('id');
+        $clearsDiscrepancy = $visit->goods_items()
+            ->whereIn('id', $clearedIds)
+            ->where('has_discrepancy', true)
+            ->exists();
+
+        if ($clearsDiscrepancy && ! $request->user()->canApproveDiscrepancies()) {
+            return response()->json([
+                'message' => 'Only a supervisor or administrator can clear a reported discrepancy.',
+            ], 403);
         }
 
         $discrepancyCount = 0;
@@ -191,11 +179,8 @@ class WaybillController extends Controller
 
             $visitUpdates = [
                 'goods_verified' => $validated['goods_verified'],
-                'weight_checked' => $validated['weight_checked'],
-                'photo_documented' => $validated['photo_documented'],
                 'has_discrepancies' => $hasDiscrepancies,
-                'notes' => $validated['notes'] ?? null,
-            ];
+            ] + Arr::only($validated, ['weight_checked', 'photo_documented', 'notes']);
 
             if (Arr::exists($validated, 'brought_with_waybill')) {
                 $visitUpdates['brought_with_waybill'] = (bool) $validated['brought_with_waybill'];
@@ -240,12 +225,38 @@ class WaybillController extends Controller
     }
 
     // Delete a single goods item
-    public function destroyItem($id)
+    public function destroyItem(Request $request, $id)
     {
         $item = GoodsItem::findOrFail($id);
+
+        if ($locked = $this->completedVisitResponse($request, $item->visit)) {
+            return $locked;
+        }
+
+        if ($item->has_discrepancy && ! $request->user()->canApproveDiscrepancies()) {
+            return response()->json([
+                'message' => 'Only a supervisor or administrator can remove an item with a reported discrepancy.',
+            ], 403);
+        }
+
         $item->delete();
 
         return response()->json(['message' => 'Goods item removed'], 200);
+    }
+
+    /**
+     * Once a visit is over its goods are a finished record, which only a supervisor
+     * or administrator may correct. Null if the user may go ahead.
+     */
+    private function completedVisitResponse(Request $request, Visit $visit): ?JsonResponse
+    {
+        if (! $visit->checked_out_at || $request->user()->canApproveDiscrepancies()) {
+            return null;
+        }
+
+        return response()->json([
+            'message' => 'This visit is already checked out. Only a supervisor or administrator can change its goods.',
+        ], 403);
     }
 
     private function buildDiscrepancyMessage(Visit $visit, int $count): string
@@ -256,34 +267,5 @@ class WaybillController extends Controller
         return $plate
             ? "Goods discrepancy reported for vehicle {$plate} ({$count} {$itemLabel})"
             : "Goods discrepancy reported for visit {$visit->id} ({$count} {$itemLabel})";
-    }
-
-    private function mapGoodsPayload(array $data, bool $isWaybillShape = false): ?array
-    {
-        $description = trim((string) ($data['description'] ?? ($data['item'] ?? '')));
-        $quantity = (int) ($data['quantity'] ?? 0);
-        $unit = trim((string) ($data['unit'] ?? ($data['units'] ?? 'pcs')));
-
-        if ($description === '' || $quantity <= 0) {
-            return null;
-        }
-
-        return [
-            'description' => $description,
-            'quantity' => $quantity,
-            'unit' => $unit !== '' ? $unit : 'pcs',
-            'reference_doc' => $data['reference_doc'] ?? ($data['way_bill_number'] ?? null),
-            'company' => $data['company'] ?? null,
-
-            // New columns for frontend waybill fields
-            'way_bill_number' => $data['way_bill_number'] ?? null,
-            'item' => $data['item'] ?? null,
-            'remarks' => $data['remarks'] ?? null,
-            'origin_location' => $data['from'] ?? null,
-            'destination_location' => $data['destination'] ?? null,
-            'departure_date' => $data['departure_date'] ?? null,
-            'arrival_date' => $data['arrival_date'] ?? null,
-            'waybill_flow' => $data['waybill_flow'] ?? ($isWaybillShape ? 'in' : null),
-        ];
     }
 }

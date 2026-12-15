@@ -36,12 +36,21 @@ class Visit extends Model
         'weight_checked',
         'photo_documented',
         'notes',
+        'discrepancy_approved_by',
+
+        // Way bills
+        'brought_with_waybill',
+        'leaving_with_waybill',
+        'waybill_details',
     ];
 
     protected $casts=[
         'checked_in_at' => 'datetime',
         'checked_out_at' => 'datetime',
         'members' => 'array',
+        'brought_with_waybill' => 'boolean',
+        'leaving_with_waybill' => 'boolean',
+        'waybill_details' => 'array',
     ];
 
     public function visitor()
@@ -61,12 +70,12 @@ class Visit extends Model
 
     public function vehicle()
     { 
-        return $this->belongsTo(Vehicles::class, 'vehicle_id');
+        return $this->belongsTo(Vehicles::class, 'vehicle_id')->withTrashed();
     }
 
     public function driver()
     {
-        return $this->belongsTo(Drivers::class, 'driver_id');
+        return $this->belongsTo(Drivers::class, 'driver_id')->withTrashed();
     }
 
     public function checkedInBy()
@@ -77,6 +86,11 @@ class Visit extends Model
     public function checkedOutBy()
     {
         return $this->belongsTo(User::class, 'checked_out_by');
+    }
+
+    public function discrepancyApprovedBy()
+    {
+        return $this->belongsTo(User::class, 'discrepancy_approved_by');
     }
     
 }

@@ -2,8 +2,8 @@
 
 namespace App\Models;
 
+use App\Support\PrivatePhoto;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Storage;
 
 class Visitors extends Model
 {
@@ -19,12 +19,8 @@ class Visitors extends Model
 
     protected $hidden = ['image'];
 
-    public function getImageUrlAttribute()
+    public function getImageUrlAttribute(): ?string
     {
-        if (!$this->image) {
-            return null;
-        }
-
-        return Storage::disk('s3')->url($this->image);
+        return PrivatePhoto::url($this->image);
     }
 }

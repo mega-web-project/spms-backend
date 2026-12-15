@@ -21,7 +21,7 @@ class AlertResource extends JsonResource
             'entity_id' => $this->entity_id,
             'resolved' => $this->resolved,
             'resolved_at' => optional($this->resolved_at)->toDateTimeString(),
-            'timestamp' => optional($this->created_at)->toDateTimeString(),
+            'timestamp' => optional($this->created_at)->toISOString(),
         ];
     }
 }

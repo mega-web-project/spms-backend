@@ -3,10 +3,10 @@
 namespace App\Http\Controllers\Api\V1\Admin;
 
 use App\Models\Drivers;
+use App\Support\PrivatePhoto;
 use Illuminate\Http\Request;
 use App\Events\RequestCreated;
 use App\Http\Controllers\Controller;
-use Illuminate\Support\Facades\Storage;
 
 
 class DriversController extends Controller
@@ -26,26 +26,34 @@ public function store(Request $request)
 {
     $validatedData = $request->validate([
         'full_name'      => 'required|string',
-        'phone'          => 'required|string|unique:drivers,phone',
+        'phone'          => 'required|string',
         'license_number' => 'nullable|string',
         'id_number'      => 'nullable|string',
         'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+        'is_company_driver' => 'sometimes|boolean',
     ]);
 
-    // Handle S3 Upload
-    if ($request->hasFile('image')) {
-
-        // Store file in S3 and get path
-        $filePath = $request->file('image')->store('driver-images', 's3');
-
-        // Make file publicly accessible (if needed)
-        Storage::disk('s3')->setVisibility($filePath, 'public');
-
-        // Save ONLY path
-        $validatedData['image'] = $filePath;
+    // Only logistics and admins choose which drivers are the company's
+    if (! $request->user()->canManageFleet()) {
+        unset($validatedData['is_company_driver']);
     }
 
-    $driver = Drivers::create($validatedData);
+    $driver = Drivers::withTrashed()->samePerson($validatedData['full_name'], $validatedData['phone'])->first();
+
+    if ($driver && ! $driver->trashed()) {
+        return $this->alreadyRegistered();
+    }
+
+    if ($request->hasFile('image')) {
+        $validatedData['image'] = PrivatePhoto::store($request->file('image'), 'driver-images');
+    }
+
+    if ($driver) {
+        // Registered before and then deleted: bring the record and its history back
+        $driver->fill($validatedData)->restore();
+    } else {
+        $driver = Drivers::create($validatedData);
+    }
 
     return response()->json($driver, 201);
 }
@@ -64,25 +72,33 @@ public function update(Request $request, $id)
 
     $validatedData = $request->validate([
         'full_name'      => 'sometimes|string',
-        'phone'          => 'sometimes|string|unique:drivers,phone,' . $id,
+        'phone'          => 'sometimes|string',
         'license_number' => 'nullable|string',
         'id_number'      => 'nullable|string',
-        'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048'
+        'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+        'is_company_driver' => 'sometimes|boolean',
     ]);
 
-    // If new image uploaded
+    if (! $request->user()->canManageFleet()) {
+        unset($validatedData['is_company_driver']);
+    }
+
+    $isTaken = Drivers::samePerson(
+        $validatedData['full_name'] ?? $driver->full_name,
+        $validatedData['phone'] ?? $driver->phone
+    )->whereKeyNot($driver->id)->exists();
+
+    if ($isTaken) {
+        return $this->alreadyRegistered();
+    }
+
     if ($request->hasFile('image')) {
+        $oldImage = $driver->image;
+        $validatedData['image'] = PrivatePhoto::store($request->file('image'), 'driver-images') ?? $oldImage;
 
-        // 🔥 Delete old image from S3 if exists
-        if ($driver->image && Storage::disk('s3')->exists($driver->image)) {
-            Storage::disk('s3')->delete($driver->image);
+        if ($validatedData['image'] !== $oldImage) {
+            PrivatePhoto::delete($oldImage);
         }
-
-        // Store new image
-        $filePath = $request->file('image')->storePublicly('driver-images', 's3');
-
-        // Save only the path
-        $validatedData['image'] = $filePath;
     }
 
     $driver->update($validatedData);
@@ -101,5 +117,12 @@ public function update(Request $request, $id)
         'message' => "Driver with ID $id has been removed"
     ], 200);
 }
+
+    private function alreadyRegistered()
+    {
+        return response()->json([
+            'message' => 'A driver with this name and phone number is already registered.',
+        ], 422);
+    }
 
 }

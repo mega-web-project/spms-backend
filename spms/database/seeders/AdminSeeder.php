@@ -2,34 +2,37 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Seeder;
 use App\Models\User;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Database\Seeder;
+use Illuminate\Support\Str;
 
 class AdminSeeder extends Seeder
 {
+    /**
+     * Creates the first administrator with a random password, shown once.
+     */
     public function run(): void
     {
-        // Check if super admin already exists
-        $email = 'admin@example.com';
+        $email = config('app.admin_email');
+
         if (User::where('email', $email)->exists()) {
-            $this->command->info('Admin already exists!');
+            $this->command->info("Admin {$email} already exists. Nothing was changed.");
+
             return;
         }
 
-        // Create the super admin user
-        $user = User::create([
-            'full_name'  => 'Admin',
-            'email'      => $email,
-            'password'   => Hash::make('Password123!'),
+        $password = Str::password(16, symbols: false);
+
+        User::create([
+            'full_name' => 'Admin',
+            'email' => $email,
+            'password' => $password, // hashed by the model
             'status' => 'active',
-            'created_by' => null, // first account
-            'role'=> 'admin'
-        
+            'role' => 'admin',
         ]);
 
-      
-
-        $this->command->info("Admin created: {$email} / Password123!");
+        $this->command->info("Admin created: {$email}");
+        $this->command->warn("Password: {$password}");
+        $this->command->warn('It is not shown again. Sign in and change it.');
     }
 }

@@ -41,7 +41,28 @@ expect()->extend('toBeOne', function () {
 |
 */
 
-function something()
+/** A saved, active user. The factory's password is "password". */
+function userWithRole(string $role, array $attributes = []): App\Models\User
 {
-    // ..
+    return App\Models\User::factory()->create($attributes + ['role' => $role, 'status' => 'active'])->fresh();
+}
+
+/** Sends the next request with a real login token, as the frontend does. */
+function asToken(string $token)
+{
+    app('auth')->forgetGuards();
+
+    return test()->withToken($token);
+}
+
+function asUser(App\Models\User $user)
+{
+    return asToken($user->createToken('test')->plainTextToken);
+}
+
+function asGuest()
+{
+    app('auth')->forgetGuards();
+
+    return test()->withoutToken();
 }

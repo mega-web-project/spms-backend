@@ -29,7 +29,7 @@ class GoodsItem extends Model
 
     protected $casts = [
         'has_discrepancy' => 'boolean',
-        'quantity' => 'integer',
+        'quantity' => 'float',
         'departure_date' => 'date',
         'arrival_date' => 'date',
     ];

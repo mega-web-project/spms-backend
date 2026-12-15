@@ -13,6 +13,10 @@ class User extends Authenticatable
     /** @use HasFactory<\Database\Factories\UserFactory> */
     use HasApiTokens, HasFactory, Notifiable;
 
+    public const ROLES = ['admin', 'supervisor', 'security', 'warehouse', 'safety_officer', 'logistics'];
+
+    public const STATUSES = ['active', 'inactive'];
+
     /**
      * The attributes that are mass assignable.
      *
@@ -23,7 +27,7 @@ class User extends Authenticatable
         'email',
         'password',
         'status',
-        'role'
+        'role',
     ];
 
     /**
@@ -47,5 +51,22 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
         ];
+    }
+
+    public function isActive(): bool
+    {
+        return strtolower((string) $this->status) === 'active';
+    }
+
+    /** May approve, clear or remove reported goods discrepancies. */
+    public function canApproveDiscrepancies(): bool
+    {
+        return $this->isActive() && in_array($this->role, ['admin', 'supervisor'], true);
+    }
+
+    /** May authorise company vehicle trips and choose which vehicles and drivers are the company's. */
+    public function canManageFleet(): bool
+    {
+        return $this->isActive() && in_array($this->role, ['admin', 'logistics'], true);
     }
 }
