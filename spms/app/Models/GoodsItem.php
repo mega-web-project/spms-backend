@@ -12,12 +12,26 @@ class GoodsItem extends Model
         'quantity',
         'unit',
         'reference_doc',
+        'company',
         'has_discrepancy',
         'discrepancy_note',
+
+        // waybill fields
+        'way_bill_number',
+        'item',
+        'remarks',
+        'origin_location',
+        'destination_location',
+        'departure_date',
+        'arrival_date',
+        'waybill_flow',
     ];
 
     protected $casts = [
         'has_discrepancy' => 'boolean',
+        'quantity' => 'integer',
+        'departure_date' => 'date',
+        'arrival_date' => 'date',
     ];
 
     public function visit()

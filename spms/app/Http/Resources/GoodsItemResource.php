@@ -16,6 +16,7 @@ class GoodsItemResource extends JsonResource
             'quantity' => $this->quantity,
             'unit' => $this->unit,
             'reference_doc' => $this->reference_doc,
+            'company' => $this->company,
             'has_discrepancy' => $this->has_discrepancy,
             'discrepancy_note' => $this->discrepancy_note,
             'created_at' => optional($this->created_at)->toDateTimeString(),

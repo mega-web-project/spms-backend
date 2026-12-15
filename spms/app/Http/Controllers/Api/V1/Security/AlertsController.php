@@ -5,7 +5,10 @@ namespace App\Http\Controllers\Api\V1\Security;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\AlertResource;
 use App\Models\Alert;
+use App\Models\Inspection;
+use App\Models\Visit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 
 class AlertsController extends Controller
 {
@@ -83,4 +86,164 @@ class AlertsController extends Controller
             'alert' => new AlertResource($alert),
         ]);
     }
+
+    public function systemLogs(Request $request)
+    {
+        $validated = $request->validate([
+            'from' => 'nullable|date',
+            'to' => 'nullable|date|after_or_equal:from',
+            'limit' => 'nullable|integer|min:1|max:1000',
+        ]);
+
+        $limit = (int) ($validated['limit'] ?? 300);
+
+        $visitLogs = $this->buildVisitLogs($validated);
+        $inspectionLogs = $this->buildInspectionLogs($validated);
+        $alertLogs = $this->buildAlertLogs($validated);
+
+        $records = collect()
+            ->merge($visitLogs)
+            ->merge($inspectionLogs)
+            ->merge($alertLogs)
+            ->sortByDesc('created_at')
+            ->take($limit)
+            ->values();
+
+        return response()->json([
+            'total' => $records->count(),
+            'records' => $records,
+        ]);
+    }
+
+    private function buildVisitLogs(array $validated): Collection
+    {
+        $query = Visit::with([
+            'checkedInBy:id,full_name',
+            'checkedOutBy:id,full_name',
+            'vehicle:id,plate_number',
+            'visitor:id,full_name',
+        ]);
+
+        if (!empty($validated['from'])) {
+            $query->where(function ($q) use ($validated) {
+                $q->whereDate('checked_in_at', '>=', $validated['from'])
+                    ->orWhereDate('checked_out_at', '>=', $validated['from']);
+            });
+        }
+
+        if (!empty($validated['to'])) {
+            $query->where(function ($q) use ($validated) {
+                $q->whereDate('checked_in_at', '<=', $validated['to'])
+                    ->orWhereDate('checked_out_at', '<=', $validated['to']);
+            });
+        }
+
+        $visits = $query->get();
+
+        return $visits->flatMap(function (Visit $visit) {
+            $entityLabel = $visit->visit_type === 'vehicles'
+                ? ('vehicle ' . ($visit->vehicle?->plate_number ?? ('#' . $visit->id)))
+                : ('visitor ' . ($visit->visitor?->full_name ?? ('#' . $visit->id)));
+
+            $rows = [];
+
+            if (!empty($visit->checked_in_at)) {
+                $rows[] = [
+                    'id' => "visit-checkin-{$visit->id}",
+                    'user_name' => $visit->checkedInBy?->full_name ?? 'Unknown User',
+                    'action' => 'check_in',
+                    'module' => 'visit',
+                    'description' => "Checked in {$entityLabel}",
+                    'ip_address' => null,
+                    'created_at' => $visit->checked_in_at,
+                ];
+            }
+
+            if (!empty($visit->checked_out_at)) {
+                $rows[] = [
+                    'id' => "visit-checkout-{$visit->id}",
+                    'user_name' => $visit->checkedOutBy?->full_name ?? 'Unknown User',
+                    'action' => 'check_out',
+                    'module' => 'visit',
+                    'description' => "Checked out {$entityLabel}",
+                    'ip_address' => null,
+                    'created_at' => $visit->checked_out_at,
+                ];
+            }
+
+            return $rows;
+        });
+    }
+
+    private function buildInspectionLogs(array $validated): Collection
+    {
+        $query = Inspection::with(['inspector:id,full_name', 'location:id,name']);
+
+        if (!empty($validated['from'])) {
+            $query->whereDate('inspected_at', '>=', $validated['from']);
+        }
+
+        if (!empty($validated['to'])) {
+            $query->whereDate('inspected_at', '<=', $validated['to']);
+        }
+
+        return $query->get()->map(function (Inspection $inspection) {
+            $location = $inspection->location?->name ?? 'Unknown Location';
+
+            return [
+                'id' => "inspection-{$inspection->id}",
+                'user_name' => $inspection->inspector?->full_name ?? 'Unknown User',
+                'action' => 'inspection_submit',
+                'module' => 'inspection',
+                'description' => "Submitted inspection at {$location} ({$inspection->condition})",
+                'ip_address' => null,
+                'created_at' => $inspection->inspected_at ?? $inspection->created_at,
+            ];
+        });
+    }
+
+    private function buildAlertLogs(array $validated): Collection
+    {
+        $query = Alert::query();
+
+        if (!empty($validated['from'])) {
+            $query->whereDate('created_at', '>=', $validated['from']);
+        }
+
+        if (!empty($validated['to'])) {
+            $query->whereDate('created_at', '<=', $validated['to']);
+        }
+
+        $alerts = $query->get();
+
+        return $alerts->flatMap(function (Alert $alert) {
+            $rows = [[
+                'id' => "alert-created-{$alert->id}",
+                'user_name' => 'System',
+                'action' => 'alert_created',
+                'module' => 'alerts',
+                'description' => $alert->message,
+                'ip_address' => null,
+                'created_at' => $alert->created_at,
+            ]];
+
+            if ($alert->resolved && !empty($alert->resolved_at)) {
+                $rows[] = [
+                    'id' => "alert-resolved-{$alert->id}",
+                    'user_name' => 'System',
+                    'action' => 'alert_resolved',
+                    'module' => 'alerts',
+                    'description' => $alert->message,
+                    'ip_address' => null,
+                    'created_at' => $alert->resolved_at,
+                ];
+            }
+
+            return $rows;
+        });
+    }
 }
+
+
+
+

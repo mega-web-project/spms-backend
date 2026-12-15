@@ -5,45 +5,42 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
-
+use Illuminate\Support\Facades\Storage;
 
 class Drivers extends Model
 {
-    use HasFactory;
-    use SoftDeletes;
+    use HasFactory, SoftDeletes;
 
     protected $fillable = [
         'image',
         'full_name',
         'license_number',
         'phone',
-        // 'company',
         'id_number',
     ];
 
-    // IMPORTANT: only append image_url, NOT image
+    // Only append image_url
     protected $appends = ['image_url'];
 
     protected $hidden = ['image'];
 
-   public function getImageUrlAttribute()
-{
-    if (!$this->image) {
-        return null; // or return default avatar URL if you want
+    public function getImageUrlAttribute()
+    {
+        if (!$this->image) {
+            return null; // or return default avatar
+        }
+
+        // Generate proper S3 URL
+        return Storage::disk('s3')->url($this->image);
     }
-    // Remove any leading slashes from stored path
-    $path = ltrim($this->image, '/');
 
-    // Build proper URL
-    return asset("storage/{$path}");
-}
+    public function vehicles()
+    {
+        return $this->hasMany(Vehicles::class, 'driver_id');
+    }
 
-public function vehicles(){
-    return $this->hasMany(Vehicles::class, 'driver_id');
-}
-
-public function visits(){
-    return $this->hasMany(Visit::class);
-}
-
+    public function visits()
+    {
+        return $this->hasMany(Visit::class);
+    }
 }

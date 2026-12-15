@@ -3,7 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-
+use Illuminate\Support\Facades\Storage;
 
 class Visitors extends Model
 {
@@ -12,7 +12,6 @@ class Visitors extends Model
         'ID_number',
         'phone_number',
         'company',
-        'members',
         'image',
     ];
 
@@ -20,18 +19,12 @@ class Visitors extends Model
 
     protected $hidden = ['image'];
 
-    protected $casts = [
-        'members' => 'array',
-    ];
-
     public function getImageUrlAttribute()
     {
         if (!$this->image) {
             return null;
         }
 
-        $path = ltrim($this->image, '/');
-        return asset("storage/{$path}");
+        return Storage::disk('s3')->url($this->image);
     }
-
 }

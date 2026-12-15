@@ -21,7 +21,7 @@ class AuthController extends Controller
         $validatedData = $request->validate([
             'full_name' => 'required|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',
-            'role' => 'required|string|in:admin,security',
+            'role' => 'required|string|in:admin,security,safety_officer',
             'password' => 'required|string|min:8',
             'status' => 'nullable|string',
         ]);

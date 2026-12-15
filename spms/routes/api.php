@@ -9,11 +9,12 @@ use App\Http\Controllers\Api\V1\Admin\DriversController;
 use App\Http\Controllers\Api\V1\Admin\VisitorController;
 use App\Http\Controllers\Api\V1\Admin\VehiclesController;
 use App\Http\Controllers\Api\V1\Security\ReportController;
-use App\Http\Controllers\Api\V1\Security\GoodsTrackingController;
+use App\Http\Controllers\Api\V1\Security\WaybillController;
 use App\Http\Controllers\Api\V1\Security\VisitorCheckController;
 use App\Http\Controllers\Api\V1\Security\VehicleCheckController;
 use App\Http\Controllers\Api\V1\Security\CheckOutHistoryController;
 use App\Http\Controllers\Api\V1\Security\AlertsController;
+use App\Http\Controllers\Api\V1\Security\InspectionController;
 
 Route::prefix('v1/auth')->middleware('guest:sanctum')->group(function () {
     Route::post('/login', [AuthController::class, 'login']);
@@ -34,6 +35,10 @@ Route::prefix('v1/admin')->middleware('auth:sanctum')->group(function () {
     Route::put('/update/users/{id}', [AuthController::class, 'update']);
     Route::post('/activate-or-deactivate/{id}', [AuthController::class, 'activateOrdeactivate']);
 
+});
+
+Route::prefix('v1/inspection')->group(function () {
+    Route::get('/scan/{location}', [InspectionController::class, 'scan']);
 });
 
 Route::prefix('v1/security')->middleware('auth:sanctum')->group(function () {
@@ -79,13 +84,24 @@ Route::prefix('v1/security')->middleware('auth:sanctum')->group(function () {
         Route::post('/', [AlertsController::class, 'store']);
         Route::patch('/{id}/resolve', [AlertsController::class, 'resolve']);
     });
+    Route::get('/system-logs', [AlertsController::class, 'systemLogs']);
 
-    Route::get('goods', [GoodsTrackingController::class, 'index']);
-        Route::post('goods', [GoodsTrackingController::class, 'store']);
-        Route::get('goods/{id}', [GoodsTrackingController::class, 'show']);
-        Route::post('goods/verify', [GoodsTrackingController::class, 'verify']);
-        Route::delete('goods/items/{id}', [GoodsTrackingController::class, 'destroyItem']);
+    Route::prefix('inspection')->group(function () {
+        Route::get('/history', [InspectionController::class, 'history']);
+        Route::get('/locations', [InspectionController::class, 'locations']);
+        Route::post('/locations', [InspectionController::class, 'storeLocation']);
+        Route::get('/locations/{location}/qr', [InspectionController::class, 'qr']);
+        Route::get('/scan/{location}', [InspectionController::class, 'scan']);
+        Route::post('/scan/{location}', [InspectionController::class, 'submit']);
     });
+
+    Route::get('goods', [WaybillController::class, 'index']);
+        Route::post('goods', [WaybillController::class, 'store']);
+        Route::get('goods/{id}', [WaybillController::class, 'show']);
+        Route::post('goods/verify', [WaybillController::class, 'verify']);
+        Route::delete('goods/items/{id}', [WaybillController::class, 'destroyItem']);
+    });
+
 
 
 Route::get('/user', function (Request $request) {

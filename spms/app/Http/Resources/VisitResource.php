@@ -15,6 +15,22 @@ class VisitResource extends JsonResource
             'status' => $this->status,
             'checked_in_at' => $this->checked_in_at,
             'checked_out_at' => $this->checked_out_at,
+            'checked_in_by' => $this->checked_in_by,
+            'checked_out_by' => $this->checked_out_by,
+            'checked_in_by_user' => $this->whenLoaded('checkedInBy', function () {
+                return [
+                    'id' => $this->checkedInBy->id,
+                    'full_name' => $this->checkedInBy->full_name,
+                    'email' => $this->checkedInBy->email,
+                ];
+            }),
+            'checked_out_by_user' => $this->whenLoaded('checkedOutBy', function () {
+                return [
+                    'id' => $this->checkedOutBy->id,
+                    'full_name' => $this->checkedOutBy->full_name,
+                    'email' => $this->checkedOutBy->email,
+                ];
+            }),
             'vehicle' => $this->whenLoaded('vehicle'),
             'driver' => $this->whenLoaded('driver'),
             'goods_items' => GoodsItemResource::collection($this->whenLoaded('goods_items')),

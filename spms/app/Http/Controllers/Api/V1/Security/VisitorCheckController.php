@@ -7,12 +7,15 @@ use App\Models\Visitors;
 use App\Models\Visit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use App\Events\RequestCreated;
 use App\Http\Resources\VisitResource;
 
 class VisitorCheckController extends Controller
 {
     // Visitor check-in
+
 public function checkIn(Request $request)
 {
     $request->validate([
@@ -34,22 +37,38 @@ public function checkIn(Request $request)
     DB::beginTransaction();
 
     try {
-        // =========================
-        // VISITOR: check if exists by ID_number
-        // =========================
-        $imagePath = null;
-        if ($request->hasFile('image')) {
-            $path = $request->file('image')->store('visitors', 'public');
-            $imagePath = ltrim($path, '/');
+        $checkerId = auth('sanctum')->id() ?? auth()->id() ?? $request->user()?->id;
+        if (!$checkerId) {
+            Log::warning('Visitor check-in without authenticated user', [
+                'path' => $request->path(),
+                'ip' => $request->ip(),
+            ]);
         }
 
+        // =========================
+        // UPLOAD IMAGE TO S3
+        // =========================
+        $imagePath = null;
+
+        if ($request->hasFile('image')) {
+
+            $imagePath = $request->file('image')->store(
+                'visitors',
+                's3'
+            );
+
+            Storage::disk('s3')->setVisibility($imagePath, 'public');
+        }
+
+        // =========================
+        // FIND OR CREATE VISITOR
+        // =========================
         if (!empty($request->visitor_id)) {
             $visitor = Visitors::findOrFail($request->visitor_id);
         } else {
-            // Check if a visitor with the same ID_number exists (previously checked out)
             $visitor = Visitors::where('ID_number', $request->ID_number)->first();
+
             if (!$visitor) {
-                // Create new visitor
                 $visitor = Visitors::create([
                     'full_name' => $request->full_name,
                     'ID_number' => $request->ID_number,
@@ -75,23 +94,28 @@ public function checkIn(Request $request)
         }
 
         // =========================
-        // SNAPSHOT MEMBERS + UPDATE VISITOR IF PROVIDED
+        // UPDATE VISITOR SNAPSHOT
         // =========================
         $membersSnapshot = null;
+
         if ($request->has('members')) {
+
             $membersSnapshot = $request->members;
-            if ($visitor) {
-                $visitor->members = $request->members;
-                if ($imagePath) {
-                    $visitor->image = $imagePath;
-                }
-                $visitor->save();
+
+            $visitor->members = $request->members;
+
+            if ($imagePath) {
+                $visitor->image = $imagePath;
             }
-        } elseif ($visitor && !empty($visitor->members)) {
+
+            $visitor->save();
+
+        } elseif (!empty($visitor->members)) {
+
             $membersSnapshot = $visitor->members;
         }
 
-        if ($visitor && $imagePath && !$request->has('members')) {
+        if ($imagePath && !$request->has('members')) {
             $visitor->image = $imagePath;
             $visitor->save();
         }
@@ -108,23 +132,28 @@ public function checkIn(Request $request)
             'additional_notes' => $request->additional_notes ?? null,
             'members' => $membersSnapshot,
             'checked_in_at' => now(),
+            'checked_in_by' => $checkerId,
             'status' => 'checked_in',
         ]);
 
         DB::commit();
+
     } catch (\Throwable $e) {
         DB::rollBack();
         throw $e;
     }
 
-    $visit->load('visitor');
-    broadcast(new RequestCreated($visit))->toOthers();
+    $visit->load('visitor', 'checkedInBy', 'checkedOutBy');
 
     return response()->json([
         'message' => 'Visitor checked in successfully.',
-        'visit' => $visit
+        'visit' => array_merge($visit->toArray(), [
+            'checked_in_by_name' => $visit->checkedInBy?->full_name,
+            'checked_out_by_name' => $visit->checkedOutBy?->full_name,
+        ]),
     ], 201);
 }
+
 
 
 
@@ -134,6 +163,15 @@ public function checkIn(Request $request)
         // $validated = $request->validate([
         //     'visit_id' => 'required|exists:visits,id',
         // ]);
+
+        $checkerId = auth('sanctum')->id() ?? auth()->id() ?? $request->user()?->id;
+        if (!$checkerId) {
+            Log::warning('Visitor check-out without authenticated user', [
+                'visit_id' => $visitId,
+                'path' => $request->path(),
+                'ip' => $request->ip(),
+            ]);
+        }
 
         $visit = Visit::findOrFail($visitId);
 
@@ -145,15 +183,19 @@ public function checkIn(Request $request)
 
         $visit->update([
             'checked_out_at' => now(),
+            'checked_out_by' => $checkerId,
             'status' => 'checked_out',
         ]);
 
-        $visit->load('visitor');
-        broadcast(new RequestCreated($visit))->toOthers();
+        $visit->load('visitor', 'checkedInBy', 'checkedOutBy');
+        // broadcast(new RequestCreated($visit))->toOthers();
 
         return response()->json([
             'message' => 'Visitor checked out successfully',
-            'visit' => new VisitResource($visit),
+            'visit' => array_merge((new VisitResource($visit))->toArray($request), [
+                'checked_in_by_name' => $visit->checkedInBy?->full_name,
+                'checked_out_by_name' => $visit->checkedOutBy?->full_name,
+            ]),
         ]);
     }
 
@@ -161,7 +203,7 @@ public function checkIn(Request $request)
     public function getCheckedInVisitors()
 {
     // Get visits that are currently checked in, with visitor info
-    $checkedInVisitors = Visit::with('visitor') // eager load visitor
+    $checkedInVisitors = Visit::with(['visitor', 'checkedInBy', 'checkedOutBy']) // eager load visitor
         ->where('visit_type', 'visitors')
         ->where('status', 'checked_in') // or whereNull('checked_out_at')
         ->latest('checked_in_at')
@@ -175,6 +217,15 @@ public function checkIn(Request $request)
             'department' => $visit->department,
             'person_to_visit' => $visit->person_to_visit,
             'checked_in_at' => $visit->checked_in_at,
+            'checked_in_by' => $visit->checked_in_by,
+            'checked_out_by' => $visit->checked_out_by,
+            'checked_in_by' => $visit->checkedInBy?->full_name,
+            'checked_out_by' => $visit->checkedOutBy?->full_name,
+            'checked_in_by_user' => $visit->checkedInBy ? [
+                'id' => $visit->checkedInBy->id,
+                'full_name' => $visit->checkedInBy->full_name,
+                'email' => $visit->checkedInBy->email,
+            ] : null,
             'status' => $visit->status,
             'members' => $visit->members,
             'visitor' => [

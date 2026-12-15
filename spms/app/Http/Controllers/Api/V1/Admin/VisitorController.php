@@ -17,29 +17,47 @@ class VisitorController extends Controller
     }
 
     // create visitor (identity only)
-    public function store(Request $request)
-    {
-        $validated = $request->validate([
-            'full_name' => 'required|string|max:255',
-            'ID_number' => 'required|string|unique:visitors,ID_number',
-            'phone_number' => 'required|string|max:20',
-            'company' => 'nullable|string|max:255',
-            'members' => 'nullable|array',
-            'members.*.name' => 'required_with:members|string|max:255',
-            'members.*.phone_number' => 'required_with:members|string|max:20',
-            'image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-        ]);
+  public function store(Request $request)
+{
+    $validated = $request->validate([
+        'full_name'     => 'required|string|max:255',
+        'ID_number'     => 'required|string|unique:visitors,ID_number',
+        'phone_number'  => 'required|string|max:20',
+        'company'       => 'nullable|string|max:255',
+        'members'       => 'nullable|array',
+        'members.*.name' => 'required_with:members|string|max:255',
+        'members.*.phone_number' => 'required_with:members|string|max:20',
+        'image'         => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+    ]);
 
-        if ($request->hasFile('image')) {
-            $path = $request->file('image')->store('visitors', 'public');
-            $validated['image'] = ltrim($path, '/');
-        }
+    // Handle S3 Upload
+    if ($request->hasFile('image')) {
 
-        $visitor = Visitors::create($validated);
+        $filePath = $request->file('image')->store('visitors-images', 's3');
 
-        return response()->json([
-            'message' => 'Visitor registered successfully',
-            'visitor' => $visitor
-        ], 201);
+        Storage::disk('s3')->setVisibility($filePath, 'public');
+
+        // Save path into validated array
+        $validated['image'] = $filePath;
     }
+
+    // Create Visitor
+    $visitor = Visitors::create($validated);
+
+    // Save Members if exists
+    if (!empty($validated['members'])) {
+        foreach ($validated['members'] as $member) {
+            $visitor->members()->create([
+                'name' => $member['name'],
+                'phone_number' => $member['phone_number'],
+            ]);
+        }
+    }
+
+    return response()->json([
+        'message' => 'Visitor registered successfully',
+        'visitor' => $visitor->load('members')
+    ], 201);
+}
+
 }

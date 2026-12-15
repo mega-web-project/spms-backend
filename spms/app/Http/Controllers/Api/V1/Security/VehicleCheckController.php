@@ -145,6 +145,8 @@ class VehicleCheckController extends Controller
     // }
 public function checkIn(Request $request)
 {
+    $checkerId = auth('sanctum')->id() ?? auth()->id() ?? $request->user()?->id;
+
     // =========================
     // NORMALIZE FRONTEND VALUES
     // (Fixes "N/A" bigint error)
@@ -189,6 +191,7 @@ public function checkIn(Request $request)
         'items.*.quantity' => 'required_with:items|integer|min:1',
         'items.*.unit' => 'nullable|string|max:50',
         'items.*.reference_doc' => 'nullable|string|max:255',
+        'items.*.company' => 'nullable|string|max:255',
     ]);
 
     DB::beginTransaction();
@@ -258,6 +261,7 @@ public function checkIn(Request $request)
             'purpose' => $request->purpose,
             'assigned_bay' => $request->assigned_bay,
             'checked_in_at' => now(),
+            'checked_in_by' => $checkerId,
             'status' => 'checked_in',
         ]);
 
@@ -271,6 +275,7 @@ public function checkIn(Request $request)
                     'quantity' => $item['quantity'],
                     'unit' => $item['unit'] ?? 'pcs',
                     'reference_doc' => $item['reference_doc'] ?? null,
+                    'company' => $item['company'] ?? null,
                 ]);
             }
         }
@@ -284,7 +289,7 @@ public function checkIn(Request $request)
     // =========================
     // LOAD & BROADCAST
     // =========================
-    $visit->load('vehicle', 'driver', 'goods_items');
+    $visit->load('vehicle', 'driver', 'goods_items', 'checkedInBy');
     broadcast(new RequestCreated($visit))->toOthers();
 
     return response()->json([
@@ -297,6 +302,8 @@ public function checkIn(Request $request)
      */
     public function checkOut(Request $request, $visitId)
     {
+        $checkerId = auth('sanctum')->id() ?? auth()->id() ?? $request->user()?->id;
+
         $validated = $request->validate([
             'goods_verified' => 'required|boolean',
             'weight_checked' => 'required|boolean',
@@ -334,7 +341,7 @@ public function checkIn(Request $request)
         $discrepancyCount = 0;
         $hasDiscrepancies = false;
 
-        DB::transaction(function () use ($visit, $items, $validated, &$discrepancyCount, &$hasDiscrepancies) {
+        DB::transaction(function () use ($visit, $items, $validated, $checkerId, &$discrepancyCount, &$hasDiscrepancies) {
             if ($items->isNotEmpty()) {
                 foreach ($items as $item) {
                     $note = $item['has_discrepancy'] ? ($item['discrepancy_note'] ?? null) : null;
@@ -358,6 +365,7 @@ public function checkIn(Request $request)
                 'has_discrepancies' => $hasDiscrepancies,
                 'notes' => $validated['notes'] ?? null,
                 'checked_out_at' => now(),
+                'checked_out_by' => $checkerId,
                 'status' => 'checked_out',
             ]);
         });
@@ -382,7 +390,7 @@ public function checkIn(Request $request)
             }
         }
 
-        $visit->load('vehicle', 'driver', 'goods_items');
+        $visit->load('vehicle', 'driver', 'goods_items', 'checkedInBy', 'checkedOutBy');
         broadcast(new RequestCreated($visit))->toOthers();
 
         return response()->json([
@@ -406,7 +414,7 @@ public function checkIn(Request $request)
      */
     public function getCheckedInVehicles()
     {
-        $visits = Visit::with(['vehicle', 'driver', 'goods_items'])
+        $visits = Visit::with(['vehicle', 'driver', 'goods_items', 'checkedInBy', 'checkedOutBy'])
             ->where('visit_type', 'vehicles')
             ->where('status', 'checked_in')
             ->latest()
@@ -423,7 +431,7 @@ public function checkIn(Request $request)
      */
     public function getAllCheckinVehicles()
     {
-        $visits = Visit::with(['vehicle', 'driver', 'goods_items'])
+        $visits = Visit::with(['vehicle', 'driver', 'goods_items', 'checkedInBy', 'checkedOutBy'])
             ->where('visit_type', 'vehicles')
             ->where('status', 'checked_in')
             ->latest()

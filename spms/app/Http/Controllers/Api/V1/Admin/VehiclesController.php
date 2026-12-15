@@ -20,9 +20,10 @@ class VehiclesController extends Controller
 
 
 
-    //function to create a vehicle
-      public function store(Request $request)
-    {
+
+
+public function store(Request $request)
+{
     $validatedData = $request->validate([
         'driver_id'     => 'nullable|integer|exists:drivers,id',
         'image'         => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
@@ -34,18 +35,22 @@ class VehiclesController extends Controller
         'company'       => 'nullable|string',
     ]);
 
-    // Handle image upload
+       // Handle S3 Upload
     if ($request->hasFile('image')) {
-        $path = $request->file('image')->store('vehicles', 'public');
-         $validatedData['image'] = ltrim($path, '/');
-    }
 
+        // Store file in S3 and get path
+        $filePath = $request->file('image')->store('vehicles-images', 's3');
+
+        // Make file publicly accessible (if needed)
+        Storage::disk('s3')->setVisibility($filePath, 'public');
+
+        // Save ONLY path
+        $validatedData['image'] = $filePath;
+    }
     $vehicle = Vehicles::create($validatedData);
- 
+
     return response()->json($vehicle, 201);
-    }
-
-
+}
 
 
 
@@ -56,35 +61,43 @@ class VehiclesController extends Controller
         return response()->json($vehicle, 200);
     }
 
-    //function to update a vehicle
-    public function update(Request $request, $id)
-    {
-        $vehicle = Vehicles::findOrFail($id);
+public function update(Request $request, $id)
+{
+    $vehicle = Vehicles::findOrFail($id);
 
-        $validatedData = $request->validate([
-            'driver_id' => 'nullable|integer|exists:drivers,id',
-            'image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-            'plate_number' => 'sometimes|required|string|unique:vehicles,plate_number,' . $id,
-            'vehicle_type' => 'sometimes|required|string',
-            'make' => 'sometimes|required|string',
-            'model' => 'sometimes|required|string',
-            'color' => 'sometimes|required|string',
-            'company' => 'nullable|string',
-        ]);
+    $validatedData = $request->validate([
+        'driver_id'    => 'nullable|integer|exists:drivers,id',
+        'image'        => 'somtimes|image|mimes:jpg,jpeg,png,webp|max:2048',
+        'plate_number' => 'sometimes|required|string|unique:vehicles,plate_number,' . $id,
+        'vehicle_type' => 'sometimes|required|string',
+        'make'         => 'sometimes|required|string',
+        'model'        => 'sometimes|required|string',
+        'color'        => 'sometimes|required|string',
+        'company'      => 'nullable|string',
+    ]);
 
-        if ($request->hasFile('image')) {
-            // Delete old image if exists
-            if ($vehicle->image) {
-                Storage::disk('public')->delete($vehicle->image);
-            }
-            $path = $request->file('image')->store('vehicles', 'public');
-            $validatedData['image'] = $path;
+    if ($request->hasFile('image')) {
+
+        if ($vehicle->image && Storage::disk('s3')->exists($vehicle->image)) {
+            Storage::disk('s3')->delete($vehicle->image);
         }
 
-        $vehicle->update($validatedData);
-        broadcast(new RequestCreated($vehicle))->toOthers();
-        return response()->json($vehicle, 200);
+        $filePath = $request->file('image')->store('vehicle-images', 's3');
+
+        Storage::disk('s3')->setVisibility($filePath, 'public');
+
+        $validatedData['image'] = $filePath;
     }
+
+    $vehicle->update($validatedData);
+
+    $vehicle = $vehicle->fresh();
+    $vehicle->image_url = $vehicle->image
+        ? Storage::disk('s3')->url($vehicle->image)
+        : null;
+
+    return response()->json($vehicle, 200);
+}
 
 
     //function to delete a vehicle

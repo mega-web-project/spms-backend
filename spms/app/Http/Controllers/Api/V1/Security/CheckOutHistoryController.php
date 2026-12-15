@@ -18,7 +18,7 @@ class CheckOutHistoryController extends Controller
         // VEHICLE VISITS
         $vehicleVisits = Visit::where('visit_type', 'vehicles')
             ->whereNotNull('checked_out_at')
-            ->with(['vehicle', 'driver'])
+            ->with(['vehicle', 'driver', 'checkedInBy', 'checkedOutBy'])
             ->get()
             ->map(function ($visit) {
                 $duration = null;
@@ -39,6 +39,8 @@ class CheckOutHistoryController extends Controller
                     'purpose' => $visit->purpose,
                     'checked_in' => $visit->checked_in_at,
                     'checked_out' => $visit->checked_out_at,
+                    'checked_in_by_name' => $visit->checkedInBy?->full_name,
+                    'checked_out_by_name' => $visit->checkedOutBy?->full_name,
                     'duration' => $duration,
                     'status' => $visit->status,
                     'has_discrepancies' => $visit->has_discrepancies,
@@ -49,7 +51,7 @@ class CheckOutHistoryController extends Controller
         // VISITOR VISITS
         $visitorVisits = Visit::where('visit_type', 'visitors')
             ->whereNotNull('checked_out_at')
-            ->with('visitor')
+            ->with(['visitor', 'checkedInBy', 'checkedOutBy'])
             ->get()
             ->map(function ($visit) {
                 $duration = null;
@@ -69,6 +71,8 @@ class CheckOutHistoryController extends Controller
                     'purpose' => $visit->purpose,
                     'checked_in' => $visit->checked_in_at,
                     'checked_out' => $visit->checked_out_at,
+                    'checked_in_by' => $visit->checkedInBy?->full_name,
+                    'checked_out_by' => $visit->checkedOutBy?->full_name,
                     'duration' => $duration,
                     'status' => $visit->status,
                     'members' => $visit->members,

@@ -25,7 +25,9 @@ class Visit extends Model
         //common
         'purpose',
         'checked_in_at',
+        'checked_in_by',
         'checked_out_at',
+        'checked_out_by',
         'status',
         'has_discrepancies',
 
@@ -51,6 +53,12 @@ class Visit extends Model
     {
         return $this->hasMany(GoodsItem::class, 'visit_id');
     }
+
+    public function waybills()
+    {
+        return $this->hasMany(Waybill::class, 'visit_id');
+    }
+
     public function vehicle()
     { 
         return $this->belongsTo(Vehicles::class, 'vehicle_id');
@@ -59,6 +67,16 @@ class Visit extends Model
     public function driver()
     {
         return $this->belongsTo(Drivers::class, 'driver_id');
+    }
+
+    public function checkedInBy()
+    {
+        return $this->belongsTo(User::class, 'checked_in_by');
+    }
+
+    public function checkedOutBy()
+    {
+        return $this->belongsTo(User::class, 'checked_out_by');
     }
     
 }

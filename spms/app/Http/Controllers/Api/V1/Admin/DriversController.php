@@ -6,7 +6,7 @@ use App\Models\Drivers;
 use Illuminate\Http\Request;
 use App\Events\RequestCreated;
 use App\Http\Controllers\Controller;
-
+use Illuminate\Support\Facades\Storage;
 
 
 class DriversController extends Controller
@@ -20,28 +20,37 @@ class DriversController extends Controller
     }
 
     //function to create a driver
-    public function store(Request $request)
-    {
-        $validatedData = $request->validate([
-            'full_name' => 'required|string',
-            // 'company' => 'nullable|string',
-            'phone' => 'required|string|unique:drivers,phone',
-            'license_number' => 'nullable|string',
-
-            'id_number' => 'nullable|string',
-            'image'         => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-        ]);
-
-        if ($request->hasFile('image')) {
-                $path = $request->file('image')->store('drivers', 'public');
-                 $validatedData['image'] = ltrim($path, '/');
-            }
 
 
-        $driver = Drivers::create($validatedData);
-       
-        return response()->json($driver, 201);
+public function store(Request $request)
+{
+    $validatedData = $request->validate([
+        'full_name'      => 'required|string',
+        'phone'          => 'required|string|unique:drivers,phone',
+        'license_number' => 'nullable|string',
+        'id_number'      => 'nullable|string',
+        'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+    ]);
+
+    // Handle S3 Upload
+    if ($request->hasFile('image')) {
+
+        // Store file in S3 and get path
+        $filePath = $request->file('image')->store('driver-images', 's3');
+
+        // Make file publicly accessible (if needed)
+        Storage::disk('s3')->setVisibility($filePath, 'public');
+
+        // Save ONLY path
+        $validatedData['image'] = $filePath;
     }
+
+    $driver = Drivers::create($validatedData);
+
+    return response()->json($driver, 201);
+}
+
+
 
     public function show($id)
     {
@@ -49,28 +58,37 @@ class DriversController extends Controller
         return response()->json($driver, 200);
     }
 
-    public function update(Request $request, $id)
-    {
-        $driver = Drivers::findOrFail($id);
+public function update(Request $request, $id)
+{
+    $driver = Drivers::findOrFail($id);
 
-       $validatedData = $request->validate([
-        'full_name' => 'sometimes|string',
-        'phone' => 'sometimes|string|unique:drivers,phone,' . $id,
+    $validatedData = $request->validate([
+        'full_name'      => 'sometimes|string',
+        'phone'          => 'sometimes|string|unique:drivers,phone,' . $id,
         'license_number' => 'nullable|string',
-        'id_number' => 'nullable|string',
-        'image'         => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048'
-        ]);
+        'id_number'      => 'nullable|string',
+        'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048'
+    ]);
 
-        if ($request->hasFile('image')) {
-                $path = $request->file('image')->store('drivers', 'public');
-                 $validatedData['image'] = ltrim($path, '/');
-            }
+    // If new image uploaded
+    if ($request->hasFile('image')) {
 
-        $driver->update($validatedData);
-      
+        // 🔥 Delete old image from S3 if exists
+        if ($driver->image && Storage::disk('s3')->exists($driver->image)) {
+            Storage::disk('s3')->delete($driver->image);
+        }
 
-        return response()->json($driver, 200);
+        // Store new image
+        $filePath = $request->file('image')->storePublicly('driver-images', 's3');
+
+        // Save only the path
+        $validatedData['image'] = $filePath;
     }
+
+    $driver->update($validatedData);
+
+    return response()->json($driver->fresh(), 200);
+}
 
     public function destroy($id)
 {
