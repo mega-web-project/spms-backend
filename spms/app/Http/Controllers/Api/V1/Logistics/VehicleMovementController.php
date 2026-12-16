@@ -23,7 +23,7 @@ use function Illuminate\Support\defer;
 
 /**
  * Vehicle Movement Authorisation Chits. Anyone can request a trip without signing in, logistics
- * authorises it with a vehicle and driver, and the gate logs it out and back in.
+ * authorises it with a vehicle and driver, and the gate or logistics logs it out and back in.
  * Who may call what is set in routes/api.php.
  */
 class VehicleMovementController extends Controller
@@ -32,6 +32,8 @@ class VehicleMovementController extends Controller
 
     /** Lets someone who picks "now" take a few minutes to fill in the form. */
     private const START_GRACE_MINUTES = 15;
+
+    private const PHONE_RULES = ['string', 'max:30', 'regex:/^[0-9+()\s\/.-]{7,}$/'];
 
     public function index(Request $request)
     {
@@ -90,7 +92,6 @@ class VehicleMovementController extends Controller
         $movement = VehicleMovement::create($this->validatedRequest($request, [
             'requester_name' => 'required|string|max:255',
             'requester_email' => 'required|string|email|max:255',
-            'vehicle_type_requested' => ['required', Rule::in(array_keys(VehicleMovement::VEHICLE_TYPES))],
         ]));
 
         $this->emailLogistics($movement, 'requested');
@@ -105,7 +106,7 @@ class VehicleMovementController extends Controller
         $details = ['requested_by' => $user->id] + $this->validatedRequest($request, $this->assignmentRules($request));
 
         $movement = DB::transaction(function () use ($details, $user) {
-            $details = $this->withStaffDriver($details, $details);
+            $details = $this->withStaffDriver($details);
             $this->reserve($details);
 
             return VehicleMovement::create($details + $this->decision('approved', $user));
@@ -152,7 +153,7 @@ class VehicleMovementController extends Controller
                 $this->refuse('planned_return_at', 'The return time has already passed. Set new times first.');
             }
 
-            $details = $this->withStaffDriver($details, $movement->toArray());
+            $details = $this->withStaffDriver($details);
             $this->reserve($details, $movement->id);
 
             return $details + $this->decision('approved', $request->user());
@@ -190,11 +191,10 @@ class VehicleMovementController extends Controller
         return $this->respond($movement, 'Trip cancelled.');
     }
 
-    /** The gate logs the vehicle out, with the driver's signature. */
+    /** The gate or logistics logs the vehicle out. */
     public function depart(Request $request, int $id)
     {
         $validated = $request->validate([
-            'driver_signature' => ['required', 'string', 'max:60000', $this->isPng(...)],
             'carrying_goods' => 'required|boolean',
 
             // Same details as the way bill at vehicle check-out
@@ -209,7 +209,6 @@ class VehicleMovementController extends Controller
             'waybill_details.from' => 'nullable|string|max:255',
             'waybill_details.destination' => 'nullable|string|max:255',
         ], [
-            'driver_signature.required' => 'The driver must sign before leaving.',
             'waybill_details.way_bill_number.required_if' => 'Enter the way bill number for the goods.',
         ]);
 
@@ -228,14 +227,13 @@ class VehicleMovementController extends Controller
                 $this->refuse('driver_id', "This driver is still out on {$other->chit_number}. Log the return first.");
             }
             if (Visit::where('vehicle_id', $movement->vehicle_id)->where('status', 'checked_in')->exists()) {
-                $this->refuse('vehicle_id', 'This vehicle still has an open check-in. Finish it under Check-Out first, so its goods are checked.');
+                $this->refuse('vehicle_id', 'This vehicle still has an open check-in. The gate must finish it under Check-Out first, so its goods are checked.');
             }
 
             return [
                 'status' => 'out',
                 'departed_at' => now(),
                 'departure_verified_by' => $request->user()->id,
-                'driver_signature' => $validated['driver_signature'],
                 'carrying_goods' => $validated['carrying_goods'],
                 'waybill_details' => $validated['carrying_goods']
                     ? array_filter($validated['waybill_details'] ?? [], fn ($value) => filled($value))
@@ -246,7 +244,7 @@ class VehicleMovementController extends Controller
         return $this->respond($movement, 'Departure logged.');
     }
 
-    /** The gate logs the vehicle back in. */
+    /** The gate or logistics logs the vehicle back in. */
     public function returned(Request $request, int $id)
     {
         $validated = $request->validate(['return_note' => 'nullable|string|max:1000']);
@@ -334,10 +332,10 @@ class VehicleMovementController extends Controller
     }
 
     /**
-     * Turns "the staff driver named on the request" into a driver record, so bookings, the
-     * signature and the chit work as they do for any driver. Call inside a transaction.
+     * Turns the member of staff that logistics named into a driver record, so bookings and
+     * the chit work as they do for any driver. Call inside a transaction.
      */
-    private function withStaffDriver(array $details, array $request): array
+    private function withStaffDriver(array $details): array
     {
         $isStaff = $details['use_staff_driver'] ?? false;
         unset($details['use_staff_driver']);
@@ -345,11 +343,9 @@ class VehicleMovementController extends Controller
         if (! $isStaff) {
             return $details;
         }
-        if (($request['driver_type'] ?? null) !== 'staff') {
-            $this->refuse('driver_id', 'This request does not name a staff driver. Choose a company driver.');
-        }
 
-        ['staff_driver_name' => $name, 'staff_driver_license' => $license, 'staff_driver_phone' => $phone] = $request;
+        ['staff_driver_name' => $name, 'staff_driver_license' => $license, 'staff_driver_phone' => $phone] = $details;
+        unset($details['staff_driver_name'], $details['staff_driver_license'], $details['staff_driver_phone']);
 
         $driver = Drivers::withTrashed()
             ->whereRaw('LOWER(license_number) = ?', [mb_strtolower($license)])
@@ -382,14 +378,15 @@ class VehicleMovementController extends Controller
         return $validated;
     }
 
-    /** The vehicle request form: Section A, request details, and Section B, passengers. */
+    /**
+     * The vehicle request form: Section A, request details, and Section B, passengers.
+     * It doesn't ask for a vehicle or driver: logistics chooses both.
+     */
     private function requestRules(Request $request): array
     {
-        $phone = ['string', 'max:30', 'regex:/^[0-9+()\s\/.-]{7,}$/'];
-
         return [
             'department' => 'required|string|max:100',
-            'contact_phone' => ['required', ...$phone],
+            'contact_phone' => ['required', ...self::PHONE_RULES],
             'purposes' => 'required|array',
             'purposes.*' => ['distinct', Rule::in(array_keys(VehicleMovement::PURPOSES))],
             'purpose_other' => [Rule::excludeIf(! in_array('other', (array) $request->input('purposes'), true)), 'required', 'string', 'max:255'],
@@ -397,28 +394,29 @@ class VehicleMovementController extends Controller
             'destination' => 'required|string|max:255',
             'trip_type' => ['required', Rule::in(array_keys(VehicleMovement::TRIP_TYPES))],
             'goods_to_carry' => 'nullable|string|max:500',
-            'driver_type' => ['required', Rule::in(VehicleMovement::DRIVER_TYPES)],
-            'staff_driver_name' => 'exclude_unless:driver_type,staff|required|string|max:255',
-            'staff_driver_license' => 'exclude_unless:driver_type,staff|required|string|max:50',
-            'staff_driver_phone' => ['exclude_unless:driver_type,staff', 'required', ...$phone],
-            'cost_centre' => 'nullable|string|max:100',
             'notes' => 'nullable|string|max:1000',
 
             'passengers' => 'present|array|max:60',
             'passengers.*.name' => 'required|string|max:255',
             'passengers.*.department' => 'nullable|string|max:100',
             'passengers.*.designation' => 'nullable|string|max:100',
-            'passengers.*.phone' => ['nullable', ...$phone],
+            'passengers.*.phone' => ['nullable', ...self::PHONE_RULES],
         ];
     }
 
     private function assignmentRules(Request $request): array
     {
+        $isStaff = $request->boolean('use_staff_driver');
+        $onlyForStaff = Rule::excludeIf(! $isStaff);
+
         return [
             'vehicle_id' => 'required|integer',
-            // Instead of a driver_id: the staff driver named on the request
+            // Instead of a driver_id: a member of staff who is not in the driver list
             'use_staff_driver' => 'sometimes|boolean',
-            'driver_id' => [Rule::excludeIf($request->boolean('use_staff_driver')), 'required', 'integer'],
+            'driver_id' => [Rule::excludeIf($isStaff), 'required', 'integer'],
+            'staff_driver_name' => [$onlyForStaff, 'required', 'string', 'max:255'],
+            'staff_driver_license' => [$onlyForStaff, 'required', 'string', 'max:50'],
+            'staff_driver_phone' => [$onlyForStaff, 'required', ...self::PHONE_RULES],
         ];
     }
 
@@ -447,18 +445,6 @@ class VehicleMovementController extends Controller
         return Carbon::parse($value)->setTimezone(config('app.timezone'));
     }
 
-    private function isPng(string $attribute, mixed $value, Closure $fail): void
-    {
-        $prefix = 'data:image/png;base64,';
-        $image = is_string($value) && str_starts_with($value, $prefix)
-            ? base64_decode(substr($value, strlen($prefix)), true)
-            : false;
-
-        if (! $image || (@getimagesizefromstring($image)[2] ?? null) !== IMAGETYPE_PNG) {
-            $fail('The signature could not be read. Ask the driver to sign again.');
-        }
-    }
-
     private function refuse(string $field, string $message): never
     {
         throw ValidationException::withMessages([$field => $message]);
@@ -478,6 +464,7 @@ class VehicleMovementController extends Controller
     {
         defer(fn () => User::where('role', 'logistics')
             ->where('status', 'active')
+            ->where($event === 'cancelled' ? 'email_cancelled_trips' : 'email_new_requests', true)
             ->when($except, fn ($query) => $query->whereKeyNot($except->id))
             ->get()
             ->each(fn (User $user) => rescue(fn () => Mail::to($user->email)->send(new VehicleMovementMail($movement, $event, $user->full_name)))));

@@ -37,8 +37,7 @@ function trip(float $leaves = 1, float $returns = 5, array $with = []): array
     return $with + [
         'contact_phone' => '+254 712 345 678',
         'purposes' => ['goods'], 'purpose' => 'Collect seed samples',
-        'destination' => 'Nakuru depot', 'trip_type' => 'out_of_town',
-        'vehicle_type_requested' => 'pickup', 'driver_type' => 'company', 'passengers' => [],
+        'destination' => 'Nakuru depot', 'trip_type' => 'out_of_town', 'passengers' => [],
         'department' => 'Production', 'requester_name' => 'Hana Head', 'requester_email' => 'hana@example.com',
         'planned_departure_at' => now()->addMinutes($leaves * 60)->toISOString(),
         'planned_return_at' => now()->addMinutes($returns * 60)->toISOString(),
@@ -71,7 +70,7 @@ beforeEach(function () {
     };
 
     $this->depart = fn (int $id, array $with = []) => asUser($this->guard)
-        ->patchJson(CHITS."/{$id}/depart", $with + ['driver_signature' => SIGNATURE, 'carrying_goods' => false]);
+        ->patchJson(CHITS."/{$id}/depart", $with + ['carrying_goods' => false]);
 });
 
 test('a chit goes from request to return, recording who did what and when', function () {
@@ -127,8 +126,6 @@ test('a request needs sensible times and details', function (array $with, string
     [['purposes' => ['goods', 'other']], 'purpose_other'],
     [['contact_phone' => 'call me'], 'contact_phone'],
     [['trip_type' => null], 'trip_type'],
-    [['vehicle_type_requested' => 'tractor'], 'vehicle_type_requested'],
-    [['driver_type' => 'staff', 'staff_driver_name' => 'Jane'], 'staff_driver_license'],
     [['passengers' => null], 'passengers'],
     [['passengers' => [['name' => '', 'phone' => '0712345678']]], 'passengers.0.name'],
     [['planned_departure_at' => '2026-12-15T06:00:00Z'], 'planned_departure_at'],
@@ -138,20 +135,20 @@ test('a request needs sensible times and details', function (array $with, string
 test('the whole request form is kept, for logistics and then the gate', function () {
     $answers = [
         'purposes' => ['supplier_visit', 'other'], 'purpose_other' => 'Spare keys', 'trip_type' => 'overnight',
-        'vehicle_type_requested' => 'suv', 'goods_to_carry' => 'Two crates, about 40 kg', 'cost_centre' => 'PRD-014',
+        'goods_to_carry' => 'Two crates, about 40 kg',
         'passengers' => [
             ['name' => 'Hana Head', 'department' => 'Production', 'designation' => 'Manager', 'phone' => '0712000000'],
             ['name' => 'Ali', 'department' => null, 'designation' => null, 'phone' => null],
         ],
     ];
-    // A staff driver's name is dropped when a company driver was asked for
-    $id = ($this->approved)(trip(with: $answers + ['staff_driver_name' => 'Ignored']));
+    // The requester has no say in the vehicle or driver
+    $id = ($this->approved)(trip(with: $answers + ['vehicle_type_requested' => 'suv', 'driver_type' => 'staff', 'staff_driver_name' => 'Ignored']));
 
     foreach ([$this->logistics, $this->guard] as $reader) {
         $chit = asUser($reader)->getJson(CHITS."/{$id}")->assertOk()->json('data');
         expect($chit)->toMatchArray($answers + [
             'department' => 'Production', 'requested_by_name' => 'Hana Head', 'requested_by_email' => 'hana@example.com',
-            'contact_phone' => '+254 712 345 678', 'staff_driver_name' => null,
+            'contact_phone' => '+254 712 345 678', 'vehicle_type_requested' => null, 'driver_type' => null, 'staff_driver_name' => null,
         ]);
     }
 
@@ -182,7 +179,7 @@ test('each step is limited to the right roles', function (string $role, array $a
 
     expect($open)->toBe($allowed);
 })->with([
-    ['logistics', ['list', 'options', 'issue', 'approve', 'decline', 'cancel']],
+    ['logistics', ['list', 'options', 'issue', 'approve', 'decline', 'depart', 'return', 'cancel']],
     ['security', ['list', 'depart', 'return']],
     ['supervisor', ['list', 'depart', 'return']],
     ['warehouse', []],
@@ -235,10 +232,13 @@ test('a flood of requests from one place is stopped', function () {
     ($this->request)();
 });
 
-test('the signature is shown to gate and logistics staff on an opened chit only', function () {
+test('a signature from before drivers stopped signing is shown on an opened chit only', function () {
     $id = ($this->approved)();
-    ($this->depart)($id)->assertOk();
+    // Nothing can add one now
+    ($this->depart)($id, ['driver_signature' => SIGNATURE])->assertOk();
+    expect(VehicleMovement::find($id)->driver_signature)->toBeNull();
 
+    VehicleMovement::find($id)->forceFill(['driver_signature' => SIGNATURE])->save();
     asUser($this->guard)->getJson(CHITS."/{$id}")->assertJsonPath('data.driver_signature', SIGNATURE);
     asUser($this->logistics)->getJson(CHITS."/{$id}")->assertJsonPath('data.driver_signature', SIGNATURE);
     asUser($this->guard)->getJson(CHITS)->assertJsonMissingPath('data.0.driver_signature');
@@ -255,11 +255,28 @@ test('logistics can issue a chit without a request', function () {
         ->assertJsonPath('movement.decided_by_name', $this->logistics->full_name);
 });
 
-test('a staff driver on the request becomes the driver once logistics agrees', function () {
-    $staff = ['driver_type' => 'staff', 'staff_driver_name' => 'Jane Staff', 'staff_driver_license' => 'DL-77', 'staff_driver_phone' => '0799000111'];
-    $useStaff = ['vehicle_id' => $this->van->id, 'use_staff_driver' => true];
+test('logistics can log a trip out and back in, under its own name', function () {
+    $id = ($this->approved)();
 
-    $id = ($this->request)(trip(with: $staff));
+    asUser($this->logistics)->patchJson(CHITS."/{$id}/depart", ['carrying_goods' => false])
+        ->assertOk()
+        ->assertJsonPath('movement.status', 'out')
+        ->assertJsonPath('movement.departure_verified_by_name', $this->logistics->full_name);
+    asUser($this->logistics)->patchJson(CHITS."/{$id}/return")
+        ->assertOk()
+        ->assertJsonPath('movement.status', 'returned')
+        ->assertJsonPath('movement.return_verified_by_name', $this->logistics->full_name);
+});
+
+test('logistics can authorise a request with a member of staff as the driver', function () {
+    $useStaff = [
+        'vehicle_id' => $this->van->id, 'use_staff_driver' => true,
+        'staff_driver_name' => 'Jane Staff', 'staff_driver_license' => 'DL-77', 'staff_driver_phone' => '0799000111',
+    ];
+
+    $id = ($this->request)();
+    asUser($this->logistics)->patchJson(CHITS."/{$id}/approve", ['vehicle_id' => $this->van->id, 'use_staff_driver' => true])
+        ->assertJsonValidationErrors(['staff_driver_name', 'staff_driver_license', 'staff_driver_phone']);
     expect(Drivers::where('full_name', 'Jane Staff')->exists())->toBeFalse();
 
     asUser($this->logistics)->patchJson(CHITS."/{$id}/approve", $useStaff)
@@ -269,20 +286,15 @@ test('a staff driver on the request becomes the driver once logistics agrees', f
     expect(Drivers::firstWhere('license_number', 'DL-77'))->is_company_driver->toBeTrue()->phone->toBe('0799000111');
 
     // The same person again is the same record, so they can't be on two trips at once
-    $other = ($this->request)(trip(with: ['staff_driver_license' => 'dl-77'] + $staff));
-    asUser($this->logistics)->patchJson(CHITS."/{$other}/approve", ['vehicle_id' => companyVehicle('KDB-2')->id] + $useStaff)
+    $other = ($this->request)();
+    asUser($this->logistics)->patchJson(CHITS."/{$other}/approve", ['vehicle_id' => companyVehicle('KDB-2')->id, 'staff_driver_license' => 'dl-77'] + $useStaff)
         ->assertJsonValidationErrors('driver_id');
     expect(Drivers::where('full_name', 'Jane Staff')->count())->toBe(1);
-
-    // Logistics may choose a company driver instead, but can't use a staff driver nobody named
-    asUser($this->logistics)->patchJson(CHITS."/{$other}/approve", ['vehicle_id' => Vehicles::firstWhere('plate_number', 'KDB-2')->id] + $this->pair)->assertOk();
-    $plain = ($this->request)(trip(8, 9));
-    asUser($this->logistics)->patchJson(CHITS."/{$plain}/approve", $useStaff)->assertJsonValidationErrors('driver_id');
 });
 
 test('logistics can issue a chit with a staff driver', function () {
     asUser($this->logistics)->postJson(CHITS, trip(with: [
-        'driver_type' => 'staff', 'staff_driver_name' => 'Jane Staff', 'staff_driver_license' => 'DL-77', 'staff_driver_phone' => '0799000111',
+        'staff_driver_name' => 'Jane Staff', 'staff_driver_license' => 'DL-77', 'staff_driver_phone' => '0799000111',
         'vehicle_id' => $this->van->id, 'use_staff_driver' => true,
     ]))
         ->assertCreated()
@@ -379,16 +391,11 @@ test('only logistics and admins choose which vehicles and drivers are the compan
 
 // ---------------------------------------------------------------------- gate
 
-test('a vehicle cannot leave without an authorised chit and a signature', function () {
+test('a vehicle cannot leave without an authorised chit', function () {
     $pending = ($this->request)();
     ($this->depart)($pending)->assertJsonValidationErrors('status');
 
-    $id = ($this->approved)();
-    foreach ([null, 'Otieno', 'data:image/png;base64,bm90IGFuIGltYWdl'] as $bad) {
-        ($this->depart)($id, ['driver_signature' => $bad])->assertJsonValidationErrors('driver_signature');
-    }
-
-    expect(VehicleMovement::find($id)->status)->toBe('approved');
+    expect(VehicleMovement::find($pending)->status)->toBe('pending');
 });
 
 test('a chit expires at its return time, until logistics sets new times', function () {

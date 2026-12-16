@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use App\Models\Setting;
 use App\Models\VehicleMovement;
 use App\Models\Visit;
 use App\Models\Alert;
@@ -61,7 +62,7 @@ class ScanOverstayAlerts extends Command
 
         $lateTrips = VehicleMovement::out()
             ->with('vehicle')
-            ->where('planned_return_at', '<=', now()->subMinutes(config('app.late_return_minutes')))
+            ->where('planned_return_at', '<=', now()->subMinutes(Setting::lateReturnMinutes()))
             ->get();
 
         foreach ($lateTrips as $trip) {

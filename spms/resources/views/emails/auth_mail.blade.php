@@ -12,8 +12,8 @@
                     
                     <!-- Header -->
                     <tr>
-                        <td style="background-color:#2563eb; padding:20px; text-align:center;">
-                            <h1 style="margin:0; color:#ffffff; font-size:22px;">
+                        <td style="background-color:#ec7f1a; padding:20px; text-align:center;">
+                            <h1 style="margin:0; color:#080c16; font-size:22px;">
                                 Security Post Management System (SPMS)
                             </h1>
                         </td>
@@ -46,8 +46,8 @@
                             <!-- Button -->
                             <p style="text-align:center; margin:30px 0;">
                                 <a href="{{ $resetUrl }}"
-                                   style="display:inline-block; padding:12px 28px; background-color:#2563eb;
-                                   color:#ffffff; text-decoration:none; font-weight:bold; border-radius:6px;">
+                                   style="display:inline-block; padding:12px 28px; background-color:#ec7f1a;
+                                   color:#080c16; text-decoration:none; font-weight:bold; border-radius:6px;">
                                     Set Password
                                 </a>
                             </p>

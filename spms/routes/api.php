@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\V1\Security\VehicleCheckController;
 use App\Http\Controllers\Api\V1\Security\CheckOutHistoryController;
 use App\Http\Controllers\Api\V1\Security\AlertsController;
 use App\Http\Controllers\Api\V1\Security\InspectionController;
+use App\Http\Controllers\Api\V1\Logistics\SettingsController;
 use App\Http\Controllers\Api\V1\Logistics\VehicleMovementController;
 
 Route::prefix('v1/auth')->middleware('guest:sanctum')->group(function () {
@@ -114,6 +115,17 @@ Route::prefix('v1/security')->middleware(['auth:sanctum', 'active', 'role:admin,
 // Anyone can ask for a vehicle, without signing in. The limit is in AppServiceProvider.
 Route::post('v1/vehicle-requests', [VehicleMovementController::class, 'submitRequest'])->middleware('throttle:vehicle-requests');
 
+// How to reach logistics, for the front page
+Route::get('v1/logistics/contact', [SettingsController::class, 'contact'])->middleware('throttle:60,1');
+
+Route::prefix('v1/logistics/settings')
+    ->middleware(['auth:sanctum', 'active', 'role:logistics'])
+    ->controller(SettingsController::class)
+    ->group(function () {
+        Route::get('/', 'show');
+        Route::put('/', 'update');
+    });
+
 // Vehicle Movement Chits (movementRoles in App.tsx)
 Route::prefix('v1/vehicle-movements')
     ->middleware(['auth:sanctum', 'active'])
@@ -128,15 +140,12 @@ Route::prefix('v1/vehicle-movements')
             Route::patch('/{id}/cancel', 'cancel');
         });
 
-        Route::middleware('role:admin,supervisor,security')->group(function () {
-            Route::patch('/{id}/depart', 'depart');
-            Route::patch('/{id}/return', 'returned');
-        });
-
         // The gate only gets authorised trips: see visibleTo() in the controller
         Route::middleware('role:admin,supervisor,security,logistics')->group(function () {
             Route::get('/', 'index');
             Route::get('/{id}', 'show');
+            Route::patch('/{id}/depart', 'depart');
+            Route::patch('/{id}/return', 'returned');
         });
     });
 

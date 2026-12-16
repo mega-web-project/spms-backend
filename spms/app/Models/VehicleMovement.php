@@ -30,18 +30,9 @@ class VehicleMovement extends Model
         'overnight' => 'Overnight',
     ];
 
-    public const VEHICLE_TYPES = [
-        'saloon' => 'Saloon car',
-        'pickup' => 'Pickup',
-        'suv' => 'SUV / 4×4',
-        'cargo_truck' => 'Cargo truck',
-        'motorbike' => 'Motorbike',
-        'any' => 'No preference',
-    ];
-
-    /** A company driver, or a member of staff authorised to drive. */
-    public const DRIVER_TYPES = ['company', 'staff'];
-
+    // vehicle_type_requested, driver_type, staff_driver_* and cost_centre are only on requests from
+    // before 16 December 2026, when the form asked for them. driver_signature is only on trips that left up to
+    // then, when the driver signed. Nothing writes any of them now.
     protected $fillable = [
         'status',
         'requested_by',
@@ -55,13 +46,7 @@ class VehicleMovement extends Model
         'purposes',
         'purpose_other',
         'trip_type',
-        'vehicle_type_requested',
         'goods_to_carry',
-        'driver_type',
-        'staff_driver_name',
-        'staff_driver_license',
-        'staff_driver_phone',
-        'cost_centre',
         'passengers',
         'planned_departure_at',
         'planned_return_at',
@@ -72,7 +57,6 @@ class VehicleMovement extends Model
         'decision_note',
         'departed_at',
         'departure_verified_by',
-        'driver_signature',
         'carrying_goods',
         'waybill_details',
         'returned_at',

@@ -18,7 +18,7 @@
     <p>
         <a href="{{ $resetUrl }}"
            style="display:inline-block;padding:10px 20px;
-           background:#2563eb;color:#fff;text-decoration:none;
+           background:#ec7f1a;color:#080c16;text-decoration:none;
            border-radius:5px;">
             Set Password
         </a>

@@ -28,6 +28,8 @@ class User extends Authenticatable
         'password',
         'status',
         'role',
+        'email_new_requests',
+        'email_cancelled_trips',
     ];
 
     /**
@@ -50,6 +52,8 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'email_new_requests' => 'boolean',
+            'email_cancelled_trips' => 'boolean',
         ];
     }
 
