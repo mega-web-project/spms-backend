@@ -6,24 +6,26 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
-    /**
-     * Run the migrations.
-     */
+    /** The live database got these by hand, before this ran there, so whatever exists is left as it is. */
     public function up(): void
     {
+        if (Schema::hasTable('waybills')) {
+            return;
+        }
+
         Schema::create('waybills', function (Blueprint $table) {
              $table->foreignId('visit_id')->constrained('visits')->onDelete('cascade');
-            $table->string('way_bill_number')->nullable()->after('reference_doc');
-            $table->string('item')->nullable()->after('way_bill_number');
-            $table->text('remarks')->nullable()->after('item');
+            $table->string('way_bill_number')->nullable();
+            $table->string('item')->nullable();
+            $table->text('remarks')->nullable();
 
-            $table->string('origin_location')->nullable()->after('remarks');       // from
-            $table->string('destination_location')->nullable()->after('origin_location');
-            $table->date('departure_date')->nullable()->after('destination_location');
-            $table->date('arrival_date')->nullable()->after('departure_date');
+            $table->string('origin_location')->nullable();       // from
+            $table->string('destination_location')->nullable();
+            $table->date('departure_date')->nullable();
+            $table->date('arrival_date')->nullable();
 
             // optional: track entry/exit waybill line
-            $table->enum('waybill_flow', ['in', 'out'])->nullable()->after('arrival_date');
+            $table->enum('waybill_flow', ['in', 'out'])->nullable();
         });
     }
 

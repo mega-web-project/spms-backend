@@ -23,8 +23,9 @@ return new class extends Migration
             $table->string('destination');
             $table->string('purpose');
             $table->text('notes')->nullable();
-            $table->timestamp('planned_departure_at');
-            $table->timestamp('planned_return_at');
+            // dateTime, not timestamp: older MariaDB refuses a second required timestamp, and resets the first on every save
+            $table->dateTime('planned_departure_at');
+            $table->dateTime('planned_return_at');
 
             // Authorisation by logistics
             $table->foreignId('vehicle_id')->nullable()->constrained('vehicles');

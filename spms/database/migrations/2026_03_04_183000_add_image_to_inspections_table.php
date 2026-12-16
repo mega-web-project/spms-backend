@@ -6,8 +6,13 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+    /** The live database got these by hand, before this ran there, so whatever exists is left as it is. */
     public function up(): void
     {
+        if (Schema::hasColumn('inspections', 'image')) {
+            return;
+        }
+
         Schema::table('inspections', function (Blueprint $table) {
             $table->string('image')->nullable()->after('remarks');
         });
