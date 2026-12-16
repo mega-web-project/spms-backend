@@ -30,6 +30,9 @@ class VehicleMovement extends Model
         'overnight' => 'Overnight',
     ];
 
+    /** No vowels, so no words, and nothing that looks like something else: no 0, 1, I, L or O. */
+    private const CHIT_CHARACTERS = 'BCDFGHJKMNPQRSTVWXYZ23456789';
+
     // vehicle_type_requested, driver_type, staff_driver_* and cost_centre are only on requests from
     // before 16 December 2026, when the form asked for them. driver_signature is only on trips that left up to
     // then, when the driver signed. Nothing writes any of them now.
@@ -80,9 +83,45 @@ class VehicleMovement extends Model
         'passengers' => 'array',
     ];
 
-    public function getChitNumberAttribute(): string
+    /** Every new chit gets its own number. It is not fillable, so nothing sent to the server can choose or change it. */
+    protected static function booted(): void
     {
-        return 'VM-'.str_pad((string) $this->id, 5, '0', STR_PAD_LEFT);
+        static::creating(function (VehicleMovement $movement) {
+            do {
+                $movement->chit_number = self::randomChitNumber();
+            } while (self::where('chit_number', $movement->chit_number)->exists());
+        });
+    }
+
+    /**
+     * Such as "VM-K7PX-4RMD". Anyone with the number can follow the trip without signing in, so it
+     * must stay random: about 378 billion are possible.
+     */
+    private static function randomChitNumber(): string
+    {
+        $pick = fn () => self::CHIT_CHARACTERS[random_int(0, strlen(self::CHIT_CHARACTERS) - 1)];
+
+        return 'VM-'.implode('-', array_map(fn () => $pick().$pick().$pick().$pick(), range(1, 2)));
+    }
+
+    /** The chit number someone typed, as it is stored, or null if it can't be one. Takes "vm k7px 4rmd" or "K7PX4RMD". */
+    public static function readChitNumber(string $typed): ?string
+    {
+        $code = preg_replace('/[^A-Z0-9]/', '', strtoupper($typed));
+
+        if (preg_match('/^(?:VM)?(\d{1,7})$/', $code, $match)) {
+            return 'VM-'.str_pad((string) (int) $match[1], 5, '0', STR_PAD_LEFT);
+        }
+
+        return preg_match('/^(?:VM)?(['.self::CHIT_CHARACTERS.']{4})(['.self::CHIT_CHARACTERS.']{4})$/', $code, $match)
+            ? "VM-{$match[1]}-{$match[2]}"
+            : null;
+    }
+
+    /** Numbers from before 16 December 2026 run in order, such as "VM-00012", so anyone can guess them. */
+    public static function isGuessable(string $chitNumber): bool
+    {
+        return preg_match('/^VM-\d+$/', $chitNumber) === 1;
     }
 
     /** As typed on the request, or from the account when logistics issued the chit itself. */

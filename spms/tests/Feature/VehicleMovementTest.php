@@ -59,7 +59,7 @@ beforeEach(function () {
     $this->request = function (array $trip = []): int {
         $chit = asGuest()->postJson(REQUESTS, $trip ?: trip())->assertCreated()->json('chit_number');
 
-        return (int) substr($chit, 3);
+        return VehicleMovement::firstWhere('chit_number', $chit)->id;
     };
 
     $this->approved = function (array $trip = [], array $pair = []): int {
@@ -127,10 +127,17 @@ test('a request needs sensible times and details', function (array $with, string
     [['contact_phone' => 'call me'], 'contact_phone'],
     [['trip_type' => null], 'trip_type'],
     [['passengers' => null], 'passengers'],
+    [['passengers' => array_fill(0, 7, ['name' => 'Ali'])], 'passengers'],
     [['passengers' => [['name' => '', 'phone' => '0712345678']]], 'passengers.0.name'],
     [['planned_departure_at' => '2026-12-15T06:00:00Z'], 'planned_departure_at'],
     [['planned_return_at' => '2026-12-16T06:30:00Z'], 'planned_return_at'],
 ]);
+
+test('a request can have six passengers', function () {
+    $id = ($this->request)(trip(with: ['passengers' => array_fill(0, 6, ['name' => 'Ali'])]));
+
+    expect(VehicleMovement::find($id)->passengers)->toHaveCount(6);
+});
 
 test('the whole request form is kept, for logistics and then the gate', function () {
     $answers = [
@@ -186,10 +193,10 @@ test('each step is limited to the right roles', function (string $role, array $a
     ['safety_officer', []],
 ]);
 
-test('anyone can send a request, but signed-out people cannot see or change any', function () {
+test('anyone can send a request, but signed-out people cannot list, open or change any', function () {
     asGuest()->postJson(REQUESTS, trip())
         ->assertCreated()
-        ->assertExactJson(['message' => 'Request sent to logistics.', 'chit_number' => 'VM-00001']);
+        ->assertExactJson(['message' => 'Request sent to logistics.', 'chit_number' => VehicleMovement::sole()->chit_number]);
 
     asGuest()->getJson(REQUESTS)->assertMethodNotAllowed();
     asGuest()->getJson(CHITS)->assertUnauthorized();
@@ -198,6 +205,85 @@ test('anyone can send a request, but signed-out people cannot see or change any'
     foreach (['approve', 'decline', 'cancel', 'depart', 'return'] as $step) {
         asGuest()->patchJson(CHITS."/1/{$step}")->assertUnauthorized();
     }
+});
+
+test('anyone can follow a request with its chit number, from sent to returned', function () {
+    $id = ($this->request)();
+    $chit = VehicleMovement::find($id)->chit_number;
+    $track = fn () => asGuest()->getJson(REQUESTS."/track?chit_number={$chit}")->assertOk();
+
+    $track()->assertJson(['chit_number' => $chit, 'status' => 'pending', 'destination' => 'Nakuru depot', 'plate_number' => null, 'decided_at' => null]);
+
+    asUser($this->logistics)->patchJson(CHITS."/{$id}/approve", $this->pair)->assertOk();
+    $track()->assertJson(['status' => 'approved', 'plate_number' => 'KDA-1', 'decided_at' => '2026-12-16T06:00:00.000000Z', 'departed_at' => null]);
+
+    ($this->depart)($id)->assertOk();
+    $track()->assertJson(['status' => 'out', 'departed_at' => '2026-12-16T06:00:00.000000Z', 'returned_at' => null]);
+
+    asUser($this->guard)->patchJson(CHITS."/{$id}/return")->assertOk();
+    $track()->assertJson(['status' => 'returned', 'returned_at' => '2026-12-16T06:00:00.000000Z']);
+});
+
+test('following a request shows nothing personal', function () {
+    $id = ($this->request)(trip(with: ['passengers' => [['name' => 'Ali', 'phone' => '0712000000']], 'goods_to_carry' => 'Cash box', 'notes' => 'Private']));
+    asUser($this->logistics)->patchJson(CHITS."/{$id}/decline", ['decision_note' => 'No fuel'])->assertOk();
+
+    $shown = asGuest()->getJson(REQUESTS.'/track?chit_number='.VehicleMovement::find($id)->chit_number)->assertOk()->assertJsonPath('status', 'declined')->json();
+
+    expect(array_keys($shown))->toEqualCanonicalizing([
+        'chit_number', 'status', 'destination', 'planned_departure_at', 'planned_return_at',
+        'created_at', 'decided_at', 'departed_at', 'returned_at', 'plate_number',
+    ]);
+});
+
+test('a chit number can be typed in any usual way, and a wrong one is explained', function (string $typed, int $status) {
+    VehicleMovement::find(($this->request)())->forceFill(['chit_number' => 'VM-VMPX-4RMD'])->save();
+
+    asGuest()->getJson(REQUESTS.'/track?'.http_build_query(['chit_number' => $typed]))
+        ->assertStatus($status)
+        ->assertJsonPath($status === 200 ? 'chit_number' : 'message', fn ($value) => $status !== 404 || str_contains($value, 'No request has this chit number'));
+})->with([
+    ['VM-VMPX-4RMD', 200], ['vm-vmpx-4rmd', 200], [' VM VMPX 4RMD ', 200], ['VMVMPX4RMD', 200], ['vmpx4rmd', 200],
+    ['VM-VMPX-4RMC', 404], ['VM-VMPX', 404], ['VM-VMPX-4RM%', 404], ['Nakuru', 404], ['99999999999999999999', 404], ['', 422],
+]);
+
+test('chit numbers are random and cannot be chosen', function () {
+    $chits = collect(range(1, 50))->map(fn () => VehicleMovement::create(
+        ['planned_departure_at' => now(), 'planned_return_at' => now()->addHour(), 'chit_number' => 'VM-MINE'] + trip()
+    )->chit_number);
+
+    expect($chits->unique())->toHaveCount(50)
+        ->and($chits->every(fn ($chit) => preg_match('/^VM-[BCDFGHJKMNPQRSTVWXYZ2-9]{4}-[BCDFGHJKMNPQRSTVWXYZ2-9]{4}$/', $chit) === 1))->toBeTrue()
+        ->and($chits->all())->not->toBe($chits->sort()->values()->all());
+});
+
+test('a chit keeps its number from request to return', function () {
+    $id = ($this->approved)();
+    $chit = VehicleMovement::find($id)->chit_number;
+    ($this->depart)($id, ['chit_number' => 'VM-MINE'])->assertOk()->assertJsonPath('movement.chit_number', $chit);
+    asUser($this->guard)->patchJson(CHITS."/{$id}/return")->assertOk()->assertJsonPath('movement.chit_number', $chit);
+});
+
+test('older chits, whose numbers can be guessed, are only for signed-in people', function () {
+    $id = ($this->approved)();
+    VehicleMovement::find($id)->forceFill(['chit_number' => 'VM-00001'])->save();
+
+    foreach (['VM-00001', '1', 'VM-00002'] as $typed) { // the last one doesn't exist, which must not show
+        asGuest()->getJson(REQUESTS.'/track?chit_number='.$typed)
+            ->assertNotFound()->assertJsonPath('message', fn ($message) => str_contains($message, "can't be tracked here"));
+    }
+    foreach (['VM-00001', '1'] as $typed) {
+        asUser($this->guard)->getJson(CHITS.'?search='.$typed)->assertJsonCount(1, 'data');
+    }
+});
+
+test('going through chit numbers is slowed down', function () {
+    foreach (range(1, 20) as $number) {
+        asGuest()->getJson(REQUESTS."/track?chit_number={$number}")->assertNotFound();
+    }
+
+    asGuest()->getJson(REQUESTS.'/track?chit_number=21')->assertTooManyRequests();
+    ($this->request)(); // sending one still works
 });
 
 test('the gate only sees trips that logistics has authorised', function () {
@@ -329,7 +415,7 @@ test('a vehicle or driver cannot be on two trips at once', function (float $leav
     $otherDriver = companyDriver('Wanjiru');
 
     $options = asUser($this->logistics)->getJson(CHITS.'/options?'.http_build_query(trip($leaves, $returns)))->json();
-    expect(collect($options['vehicles'])->firstWhere('id', $this->van->id)['busy_on'])->toBe($free ? null : 'VM-'.str_pad($first, 5, '0', STR_PAD_LEFT));
+    expect(collect($options['vehicles'])->firstWhere('id', $this->van->id)['busy_on'])->toBe($free ? null : VehicleMovement::find($first)->chit_number);
 
     $approve = fn (array $with) => asUser($this->logistics)->patchJson(CHITS."/{$second}/approve", $with + $this->pair);
 
@@ -490,12 +576,20 @@ test('company vehicles on site do not raise overstay alerts, others still do', f
 
 // ---------------------------------------------------------------------- list
 
-test('chits can be found by plate, driver, destination or number', function (string $search, bool $found) {
-    ($this->approved)();
+test('chits can be found by name, plate, driver, destination or number', function (string $search, bool $found) {
+    VehicleMovement::find(($this->approved)())->forceFill(['chit_number' => 'VM-K7PX-4RMD'])->save();
 
     asUser($this->guard)->getJson(CHITS.'?'.http_build_query(['search' => $search, 'status' => ['approved']]))
         ->assertOk()->assertJsonCount($found ? 1 : 0, 'data');
-})->with([['kda', true], ['OTIENO', true], ['nakuru', true], ['VM-00001', true], ['1', true], ['zzz', false]]);
+})->with([['hana h', true], ['kda', true], ['OTIENO', true], ['nakuru', true], ['VM-K7PX-4RMD', true], ['k7px 4rmd', true], ['VM-K7PX-4RMC', false], ['zzz', false]]);
+
+test('a chit that logistics issued itself can be found by the name of who issued it', function () {
+    $issuer = userWithRole('logistics', ['full_name' => 'Lena Issuer']);
+    asUser($issuer)->postJson(CHITS, trip(with: $this->pair))->assertCreated();
+
+    asUser($this->guard)->getJson(CHITS.'?search=lena')->assertOk()->assertJsonCount(1, 'data');
+    asUser($this->guard)->getJson(CHITS.'?search=lena&status[]=returned')->assertJsonCount(0, 'data'); // the other filters still count
+});
 
 // --------------------------------------------------------------------- email
 

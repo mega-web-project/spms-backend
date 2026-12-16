@@ -84,8 +84,8 @@ class VehicleMovementController extends Controller
     }
 
     /**
-     * A request from someone who is not signed in. They get the chit number and nothing else:
-     * only logistics can look requests up.
+     * A request from someone who is not signed in. They get the chit number, which they can
+     * follow the request with: see track().
      */
     public function submitRequest(Request $request)
     {
@@ -97,6 +97,33 @@ class VehicleMovementController extends Controller
         $this->emailLogistics($movement, 'requested');
 
         return response()->json(['message' => 'Request sent to logistics.', 'chit_number' => $movement->chit_number], 201);
+    }
+
+    /**
+     * How far a chit has got, for anyone with its number. Numbers get forwarded and left on desks:
+     * never add names, contact details, passengers, goods or anyone's notes here.
+     */
+    public function track(Request $request)
+    {
+        $validated = $request->validate(['chit_number' => 'required|string|max:30']);
+
+        $number = VehicleMovement::readChitNumber($validated['chit_number']);
+
+        if ($number && VehicleMovement::isGuessable($number)) {
+            // The same answer whether or not the chit exists
+            return response()->json(['message' => "Older chits with a short number, like VM-00012, can't be tracked here. Ask logistics about them."], 404);
+        }
+
+        $movement = $number ? VehicleMovement::with('vehicle')->firstWhere('chit_number', $number) : null;
+
+        if (! $movement) {
+            return response()->json(['message' => 'No request has this chit number. Check the number and try again.'], 404);
+        }
+
+        return response()->json($movement->only([
+            'chit_number', 'status', 'destination', 'planned_departure_at', 'planned_return_at',
+            'created_at', 'decided_at', 'departed_at', 'returned_at',
+        ]) + ['plate_number' => $movement->vehicle?->plate_number]);
     }
 
     /** A chit that logistics issues itself, without a request. */
@@ -276,13 +303,16 @@ class VehicleMovementController extends Controller
     private function search($query, string $search): void
     {
         $like = '%'.mb_strtolower(trim($search)).'%';
-        $number = preg_match('/^(?:vm-)?0*(\d{1,9})$/i', trim($search), $match) ? (int) $match[1] : null;
+        $number = VehicleMovement::readChitNumber($search);
 
         $query->where(fn ($q) => $q
             ->whereRaw('LOWER(destination) LIKE ?', [$like])
+            ->orWhereRaw('LOWER(requester_name) LIKE ?', [$like])
+            // Chits that logistics issued itself have the name on the account
+            ->orWhereHas('requester', fn ($account) => $account->whereRaw('LOWER(full_name) LIKE ?', [$like]))
             ->orWhereHas('vehicle', fn ($vehicle) => $vehicle->whereRaw('LOWER(plate_number) LIKE ?', [$like]))
             ->orWhereHas('driver', fn ($driver) => $driver->whereRaw('LOWER(full_name) LIKE ?', [$like]))
-            ->when($number, fn ($q) => $q->orWhere('id', $number)));
+            ->when($number, fn ($q) => $q->orWhere('chit_number', $number)));
     }
 
     /**
@@ -372,6 +402,7 @@ class VehicleMovementController extends Controller
             'purposes.required' => 'Choose the purpose of the trip.',
             'purpose_other.required' => 'Say what the other purpose is.',
             'passengers.*.name.required' => "Enter each passenger's name.",
+            'passengers.max' => 'Enter :max passengers or fewer.',
         ]);
         $this->normaliseTimes($validated);
 
@@ -396,7 +427,7 @@ class VehicleMovementController extends Controller
             'goods_to_carry' => 'nullable|string|max:500',
             'notes' => 'nullable|string|max:1000',
 
-            'passengers' => 'present|array|max:60',
+            'passengers' => 'present|array|max:6', // the form has the same limit
             'passengers.*.name' => 'required|string|max:255',
             'passengers.*.department' => 'nullable|string|max:100',
             'passengers.*.designation' => 'nullable|string|max:100',

@@ -62,7 +62,7 @@
         <p>
             <a href="{{ $url }}"
                style="display:inline-block;padding:10px 20px;
-               background:#ec7f1a;color:#080c16;font-weight:bold;text-decoration:none;
+               background:#fd7900;color:#ffffff;font-weight:bold;text-decoration:none;
                border-radius:5px;">
                 Open in SPMS
             </a>

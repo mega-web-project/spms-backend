@@ -115,6 +115,9 @@ Route::prefix('v1/security')->middleware(['auth:sanctum', 'active', 'role:admin,
 // Anyone can ask for a vehicle, without signing in. The limit is in AppServiceProvider.
 Route::post('v1/vehicle-requests', [VehicleMovementController::class, 'submitRequest'])->middleware('throttle:vehicle-requests');
 
+// And follow it with the chit number, also without signing in
+Route::get('v1/vehicle-requests/track', [VehicleMovementController::class, 'track'])->middleware('throttle:track-request');
+
 // How to reach logistics, for the front page
 Route::get('v1/logistics/contact', [SettingsController::class, 'contact'])->middleware('throttle:60,1');
 
